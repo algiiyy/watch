@@ -1,0 +1,107 @@
+name: Publish Prebuilt Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - apk-distribution/app-debug.apk
+      - apk-distribution/app-debug.apk.sha256
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-and-publish-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate APK artifact presence and size
+        id: artifact
+        run: |
+          if [ ! -f "apk-distribution/app-debug.apk" ] || [ ! -s "apk-distribution/app-debug.apk" ]; then
+            echo "::error::apk-distribution/app-debug.apk is missing or empty."
+            exit 1
+          fi
+          if [ ! -f "apk-distribution/app-debug.apk.sha256" ] || [ ! -s "apk-distribution/app-debug.apk.sha256" ]; then
+            echo "::error::apk-distribution/app-debug.apk.sha256 is missing or empty."
+            exit 1
+          fi
+
+          APK_SIZE_BYTES=$(stat -c%s "apk-distribution/app-debug.apk")
+          APK_SIZE_HUMAN=$(numfmt --to=iec-i --suffix=B "$APK_SIZE_BYTES")
+          echo "size_bytes=$APK_SIZE_BYTES" >> "$GITHUB_OUTPUT"
+          echo "size_human=$APK_SIZE_HUMAN" >> "$GITHUB_OUTPUT"
+
+      - name: Verify SHA-256 checksum
+        id: checksum
+        working-directory: apk-distribution
+        run: |
+          sha256sum -c app-debug.apk.sha256
+          ACTUAL_SHA256=$(sha256sum app-debug.apk | awk '{print $1}')
+          echo "sha256=$ACTUAL_SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Verify APK archive integrity
+        run: |
+          unzip -tq apk-distribution/app-debug.apk
+          unzip -l apk-distribution/app-debug.apk AndroidManifest.xml > /dev/null
+
+      - name: Create GitHub Release and upload APK asset
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}
+        run: |
+          RELEASE_NOTES=$(printf "Prebuilt debug APK validated and published automatically from apk-distribution/app-debug.apk.\n\n- Application: Kronos Watch\n- Application ID: com.aistudio.kronoswatch.vqmzpt\n- APK Size: %s bytes (%s)\n- SHA-256: %s" \
+            "${{ steps.artifact.outputs.size_bytes }}" \
+            "${{ steps.artifact.outputs.size_human }}" \
+            "${{ steps.checksum.outputs.sha256 }}")
+
+          gh release create "$RELEASE_TAG" \
+            "apk-distribution/app-debug.apk" \
+            --title "Kronos Watch Debug APK (#${{ github.run_number }}.${{ github.run_attempt }})" \
+            --notes "$RELEASE_NOTES" \
+            --latest
+
+          RELEASE_URL=$(gh release view "$RELEASE_TAG" --json url --jq .url)
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Write GitHub Step Summary (Success)
+        if: success()
+        run: |
+          DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
+          {
+            echo "## APK Release Published"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Status | SUCCESSFUL |"
+            echo "| Application | Kronos Watch |"
+            echo "| Application ID | \`com.aistudio.kronoswatch.vqmzpt\` |"
+            echo "| Release Tag | \`${{ steps.release.outputs.tag }}\` |"
+            echo "| APK Size | ${{ steps.artifact.outputs.size_bytes }} bytes (${{ steps.artifact.outputs.size_human }}) |"
+            echo "| SHA-256 | \`${{ steps.checksum.outputs.sha256 }}\` |"
+            echo "| Release Page | ${{ steps.release.outputs.url }} |"
+            echo "| Direct Download | $DIRECT_URL |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write GitHub Step Summary (Failure)
+        if: failure()
+        run: |
+          {
+            echo "## APK Release Failed"
+            echo ""
+            echo "- **Status:** FAILED"
+            echo "- **Application:** Kronos Watch (\`com.aistudio.kronoswatch.vqmzpt\`)"
+            echo "- **Action Required:** Inspect the failed validation or release step logs above. No release was created or modified if validation failed."
+          } >> "$GITHUB_STEP_SUMMARY"

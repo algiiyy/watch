@@ -1,0 +1,6 @@
+{
+  "name": "Kronos Watch",
+  "description": "Smartwatch launcher ala watchOS yang dioptimalkan untuk layar 240x296 (209 DPI) dengan Lock Screen, Watch Face interaktif, Menu Aplikasi, Pusat Notifikasi, Pusat Kontrol, Pelacakan Langkah & Detak Jantung, serta Mode Hemat Baterai.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

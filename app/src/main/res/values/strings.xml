@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">Kronos Watch</string>
+    <string name="notification_listener_label">Notifikasi Kronos Watch</string>
+    <string name="lock_swipe_hint">Geser ke atas untuk buka</string>
+    <string name="lock_pin_title">Masukkan PIN</string>
+    <string name="lock_pin_wrong">PIN salah</string>
+    <string name="lock_unlock_action">Buka Kunci</string>
+    <string name="control_center_title">Pusat Kontrol</string>
+    <string name="notifications_title">Notifikasi</string>
+    <string name="notifications_empty">Tidak ada notifikasi baru</string>
+    <string name="notifications_clear_all">Hapus Semua</string>
+    <string name="notifications_permission_title">Aktifkan Akses Notifikasi</string>
+    <string name="notifications_permission_desc">Izinkan Kronos Watch membaca notifikasi sistem agar tampil langsung di jam.</string>
+    <string name="notifications_permission_btn">Buka Izin</string>
+    <string name="notifications_test_btn">Tes Notifikasi</string>
+    <string name="apps_title">Aplikasi</string>
+    <string name="apps_search_hint">Cari aplikasi…</string>
+    <string name="health_title">Kesehatan</string>
+    <string name="health_steps_label">Langkah Hari Ini</string>
+    <string name="health_heart_label">Detak Jantung</string>
+    <string name="health_measure_btn">Ukur BPM</string>
+    <string name="health_measuring">Mengukur…</string>
+    <string name="health_permission_steps">Izinkan Aktivitas Fisik</string>
+    <string name="health_permission_heart">Izinkan Sensor Tubuh</string>
+    <string name="battery_saver_title">Hemat Baterai</string>
+    <string name="battery_saver_active">Mode Hemat Aktif</string>
+    <string name="battery_saver_off">Matikan Mode Hemat</string>
+    <string name="settings_title">Pengaturan Jam</string>
+    <string name="timer_title">Timer &amp; Stopwatch</string>
+    <string name="flashlight_title">Senter Layar</string>
+    <string name="back_action">Kembali</string>
+</resources>
