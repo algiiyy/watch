@@ -45,6 +45,14 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("home_control_bar").performClick()
     composeTestRule.waitForIdle()
 
+    composeTestRule.onNodeWithTag("toggle_preview_ratio_btn").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("control_music_sync_card").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("music_play_pause_btn").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("music_next_btn").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("music_prev_btn").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("music_vol_up_btn").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("music_vol_down_btn").performScrollTo().performClick()
+
     composeTestRule.onNodeWithTag("control_open_settings").performScrollTo().performClick()
     composeTestRule.waitForIdle()
 

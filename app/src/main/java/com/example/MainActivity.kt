@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
     super.onResume()
     viewModel.refreshSystemControlState()
     viewModel.refreshPermissionsAndSensors()
+    viewModel.refreshMusicSync()
     viewModel.loadInstalledApps()
   }
 }

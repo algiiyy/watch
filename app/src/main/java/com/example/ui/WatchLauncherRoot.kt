@@ -17,29 +17,13 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.Watch
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,10 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.WatchDestination
 import com.example.ui.components.ChargingPopupOverlay
@@ -68,13 +49,11 @@ import com.example.ui.screens.TimerStopwatchScreen
 import com.example.ui.screens.WallpaperCompanionScreen
 import com.example.ui.screens.WatchFaceHomeScreen
 import com.example.ui.theme.KronosWatchTheme
-import com.example.ui.theme.WatchAmbientBackdrop
 import com.example.ui.theme.WatchBlack
 import com.example.ui.theme.WatchCyan
 import com.example.ui.theme.WatchMetrics
 import com.example.ui.theme.WatchSurfaceElevated
 import com.example.ui.theme.WatchTextPrimary
-import com.example.ui.theme.WatchTextSecondary
 import com.example.viewmodel.WatchLauncherViewModel
 import com.example.viewmodel.WatchUiState
 import kotlin.math.abs
@@ -85,208 +64,27 @@ fun WatchLauncherRoot(
   viewModel: WatchLauncherViewModel,
   modifier: Modifier = Modifier,
 ) {
+  // Always render directly in native smartwatch scale (fullscreen edge-to-edge without phone frame)
   BoxWithConstraints(
-    modifier = modifier.fillMaxSize().background(WatchAmbientBackdrop),
+    modifier = modifier.fillMaxSize().background(WatchBlack).safeDrawingPadding(),
     contentAlignment = Alignment.Center,
   ) {
-    val isNativeCompactWatch = maxWidth <= 280.dp
-    val useFramedWatchRatio =
-      !isNativeCompactWatch && state.preferences.previewWatchRatioOnLargeScreen
+    val widthScale = maxWidth / 184.dp
+    val heightScale = maxHeight / 227.dp
+    val resolvedScale = minOf(widthScale, heightScale).coerceIn(0.88f, 2.2f)
+    val metrics =
+      WatchMetrics(
+        widthDp = maxWidth,
+        heightDp = maxHeight,
+        scale = resolvedScale,
+        isCompactWatch = true,
+      )
 
-    if (useFramedWatchRatio) {
-      Column(
-        modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-      ) {
-        // Subtle header showing target 240x296 @ 209 DPI ratio & fullscreen toggle
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              imageVector = Icons.Filled.Watch,
-              contentDescription = null,
-              tint = WatchCyan,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = "Rasio Jam 240×296 • 209 DPI",
-              style = MaterialTheme.typography.labelMedium,
-              color = WatchTextSecondary,
-            )
-          }
-          Row(
-            modifier =
-              Modifier
-                .clip(RoundedCornerShape(50))
-                .background(WatchSurfaceElevated)
-                .clickable { viewModel.togglePreviewWatchRatio() }
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .testTag("toggle_preview_ratio_btn"),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.AspectRatio,
-              contentDescription = "Ubah ukuran layar",
-              tint = WatchCyan,
-              modifier = Modifier.size(14.dp),
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-              text = "Layar Penuh",
-              style = MaterialTheme.typography.labelSmall,
-              color = WatchTextPrimary,
-            )
-          }
-        }
-
-        // Watch body with Digital Crown hardware button on the right
-        BoxWithConstraints(
-          modifier = Modifier.weight(1f).fillMaxWidth(),
-          contentAlignment = Alignment.Center,
-        ) {
-          val watchHeight = (maxHeight * 0.78f).coerceAtMost(maxWidth * 1.15f)
-          val watchWidth = watchHeight * (240f / 296f)
-          val metrics =
-            WatchMetrics(
-              widthDp = watchWidth,
-              heightDp = watchHeight,
-              scale = (watchWidth / 184.dp).coerceIn(0.9f, 1.85f),
-              isCompactWatch = false,
-            )
-
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-          ) {
-            Box(
-              modifier =
-                Modifier
-                  .width(watchWidth)
-                  .aspectRatio(240f / 296f)
-                  .clip(RoundedCornerShape(metrics.dp(34f)))
-                  .background(WatchBlack)
-                  .border(
-                    width = 3.dp,
-                    brush =
-                      Brush.linearGradient(
-                        listOf(Color(0xFF4A505E), Color(0xFF1D2026), Color(0xFF3A404D))
-                      ),
-                    shape = RoundedCornerShape(metrics.dp(34f)),
-                  )
-                  .padding(3.dp)
-                  .clip(RoundedCornerShape(metrics.dp(31f)))
-            ) {
-              KronosWatchTheme(
-                powerSaverMode = state.preferences.powerSaverEnabled,
-                watchMetrics = metrics,
-              ) {
-                WatchScreenHost(state = state, viewModel = viewModel)
-              }
-            }
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            // Hardware-style Digital Crown & Side Button
-            Column(
-              verticalArrangement = Arrangement.spacedBy(14.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-              Box(
-                modifier =
-                  Modifier
-                    .width(12.dp)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xFF3E4450))
-                    .border(1.dp, Color(0xFF687082), RoundedCornerShape(6.dp))
-                    .clickable {
-                      when (state.destination) {
-                        WatchDestination.LOCK_SCREEN -> {
-                          if (!state.preferences.pinLockEnabled) viewModel.unlockDirect()
-                        }
-                        WatchDestination.HOME -> viewModel.navigateTo(WatchDestination.APP_LAUNCHER)
-                        else -> viewModel.navigateTo(WatchDestination.HOME)
-                      }
-                    }
-                    .testTag("digital_crown_button")
-              )
-              Box(
-                modifier =
-                  Modifier
-                    .width(8.dp)
-                    .height(26.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF2B303A))
-                    .clickable {
-                      if (state.destination != WatchDestination.LOCK_SCREEN) {
-                        if (state.destination == WatchDestination.CONTROL_CENTER) {
-                          viewModel.navigateTo(WatchDestination.HOME)
-                        } else {
-                          viewModel.navigateTo(WatchDestination.CONTROL_CENTER)
-                        }
-                      }
-                    }
-                    .testTag("side_action_button")
-              )
-            }
-          }
-        }
-
-        // Concise gesture guide for preview mode
-        Text(
-          text = "Geser Atas: Kontrol • Geser Bawah: Notifikasi • Geser Kiri: Aplikasi • Geser Kanan: Kesehatan • Tahan Jam: Ganti Face",
-          style = MaterialTheme.typography.labelSmall,
-          color = WatchTextSecondary,
-          modifier = Modifier.widthIn(max = 520.dp),
-        )
-      }
-    } else {
-      // Fullscreen mode (automatic on real 240x296 @ 209 DPI smartwatch, or toggled fullscreen)
-      val metrics =
-        WatchMetrics(
-          widthDp = maxWidth,
-          heightDp = maxHeight,
-          scale = (maxWidth / 184.dp).coerceIn(0.88f, 1.95f),
-          isCompactWatch = isNativeCompactWatch,
-        )
-      Box(
-        modifier =
-          Modifier
-            .fillMaxSize()
-            .then(if (isNativeCompactWatch) Modifier else Modifier.safeDrawingPadding())
-      ) {
-        KronosWatchTheme(
-          powerSaverMode = state.preferences.powerSaverEnabled,
-          watchMetrics = metrics,
-        ) {
-          WatchScreenHost(state = state, viewModel = viewModel)
-        }
-
-        if (!isNativeCompactWatch) {
-          Box(
-            modifier =
-              Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .clip(CircleShape)
-                .background(WatchSurfaceElevated.copy(alpha = 0.72f))
-                .clickable { viewModel.togglePreviewWatchRatio() }
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-                .testTag("restore_watch_ratio_btn"),
-          ) {
-            Text(
-              text = "240×296",
-              style = MaterialTheme.typography.labelSmall,
-              color = WatchCyan,
-            )
-          }
-        }
-      }
+    KronosWatchTheme(
+      powerSaverMode = state.preferences.powerSaverEnabled,
+      watchMetrics = metrics,
+    ) {
+      WatchScreenHost(state = state, viewModel = viewModel)
     }
   }
 }
@@ -416,6 +214,7 @@ private fun WatchScreenHost(
           ControlCenterScreen(
             nowMillis = state.nowMillis,
             systemControl = state.systemControl,
+            musicSync = state.musicSync,
             powerSaverMode = state.preferences.powerSaverEnabled,
             onTogglePowerSaver = viewModel::togglePowerSaver,
             onToggleFlashlight = viewModel::toggleFlashlight,
@@ -424,6 +223,12 @@ private fun WatchScreenHost(
             onLockWatch = viewModel::lockWatch,
             onNavigate = viewModel::navigateTo,
             onRefreshSystemState = viewModel::refreshSystemControlState,
+            onRefreshMusicSync = viewModel::refreshMusicSync,
+            onMusicPlayPause = viewModel::onMusicPlayPause,
+            onMusicNext = viewModel::onMusicNext,
+            onMusicPrevious = viewModel::onMusicPrevious,
+            onMusicVolumeUp = viewModel::onMusicVolumeUp,
+            onMusicVolumeDown = viewModel::onMusicVolumeDown,
             onOpenChargingPopup = viewModel::openChargingPopup,
             onBack = { viewModel.navigateTo(WatchDestination.HOME) },
           )
@@ -575,7 +380,7 @@ private fun watchTransitionSpec(
 
     from == WatchDestination.APP_LAUNCHER && to == WatchDestination.HOME ->
       (scaleIn(initialScale = 0.86f, animationSpec = spring(dampingRatio = 0.72f)) + fadeIn(tween(200)))
-        .togetherWith(scaleOut(targetScale = 0.72f, animationSpec = tween(170)) + fadeOut(tween(150)))
+        .togetherWith(scaleOut(targetScale = 0.72f, animationSpec = tween(170)) + fadeOut(fadeSpec))
 
     to == WatchDestination.HEALTH ->
       (slideInHorizontally(springSpec) { -it } + fadeIn(fadeSpec))

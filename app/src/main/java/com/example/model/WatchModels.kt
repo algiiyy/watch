@@ -1,6 +1,7 @@
 package com.example.model
 
 import android.app.PendingIntent
+import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 
 enum class WatchDestination {
@@ -84,4 +85,19 @@ data class SystemControlState(
   val isFlashlightOn: Boolean = false,
   val isSystemPowerSave: Boolean = false,
   val screenBrightness: Float = 0.75f,
+)
+
+data class MusicSyncState(
+  val isBluetoothEnabled: Boolean = false,
+  val hasBluetoothPermission: Boolean = true,
+  val hasNotificationAccess: Boolean = false,
+  val connectedDeviceName: String = "",
+  val isAmsConnected: Boolean = false,
+  val hasActiveSession: Boolean = false,
+  val trackTitle: String = "",
+  val artistName: String = "",
+  val sourceAppName: String = "",
+  val isPlaying: Boolean = false,
+  val albumArt: Bitmap? = null,
+  val volumePercent: Int = 60,
 )

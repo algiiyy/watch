@@ -22,10 +22,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.HealthSensorManager
 import com.example.data.InstalledAppsRepository
+import com.example.data.MusicSyncManager
 import com.example.data.WatchPreferences
 import com.example.data.WatchPreferencesRepository
 import com.example.model.AppDrawerStyle
 import com.example.model.HealthSnapshot
+import com.example.model.MusicSyncState
 import com.example.model.SystemControlState
 import com.example.model.WatchAppItem
 import com.example.model.WatchDestination
@@ -71,6 +73,7 @@ data class WatchUiState(
   val notificationAccessEnabled: Boolean = false,
   val health: HealthSnapshot = HealthSnapshot(),
   val systemControl: SystemControlState = SystemControlState(),
+  val musicSync: MusicSyncState = MusicSyncState(),
   val timer: TimerUiState = TimerUiState(),
   val companionUrl: String = "",
   val showChargingPopup: Boolean = false,
@@ -84,6 +87,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
   private val prefsRepo = WatchPreferencesRepository(appContext)
   private val appsRepo = InstalledAppsRepository(appContext)
   private val sensorManager = HealthSensorManager(appContext)
+  private val musicSyncManager = MusicSyncManager(appContext)
 
   private val _uiState = MutableStateFlow(WatchUiState())
   val uiState: StateFlow<WatchUiState> = _uiState.asStateFlow()
@@ -146,6 +150,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     observePreferences()
     observeNotifications()
     observeSensors()
+    observeMusicSync()
     startClockTicker()
   }
 
@@ -344,6 +349,14 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     }
   }
 
+  private fun observeMusicSync() {
+    viewModelScope.launch {
+      musicSyncManager.state.collect { syncState ->
+        _uiState.update { it.copy(musicSync = syncState) }
+      }
+    }
+  }
+
   private fun startClockTicker() {
     viewModelScope.launch {
       while (isActive) {
@@ -532,9 +545,33 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     viewModelScope.launch { prefsRepo.setStepGoal(goal) }
   }
 
-  fun togglePreviewWatchRatio() {
-    val next = !_uiState.value.preferences.previewWatchRatioOnLargeScreen
-    viewModelScope.launch { prefsRepo.setPreviewWatchRatio(next) }
+  fun refreshMusicSync() {
+    musicSyncManager.refreshAll()
+  }
+
+  fun onMusicPlayPause() {
+    hapticTick()
+    musicSyncManager.togglePlayPause()
+  }
+
+  fun onMusicNext() {
+    hapticTick()
+    musicSyncManager.skipNext()
+  }
+
+  fun onMusicPrevious() {
+    hapticTick()
+    musicSyncManager.skipPrevious()
+  }
+
+  fun onMusicVolumeUp() {
+    hapticTick()
+    musicSyncManager.volumeUp()
+  }
+
+  fun onMusicVolumeDown() {
+    hapticTick()
+    musicSyncManager.volumeDown()
   }
 
   fun toggleFlashlight() {
@@ -842,6 +879,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     super.onCleared()
     runCatching { appContext.unregisterReceiver(systemReceiver) }
     companionServer.stop()
+    musicSyncManager.release()
     sensorManager.stopStepTracking()
     sensorManager.stopHeartRateMeasurement()
   }
