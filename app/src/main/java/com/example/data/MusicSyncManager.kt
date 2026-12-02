@@ -34,6 +34,7 @@ import com.example.model.MusicSyncState
 import com.example.service.WatchNotificationListenerService
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,6 +85,9 @@ class MusicSyncManager(private val context: Context) {
   private var hidConnectedHost: BluetoothDevice? = null
   private var hidProxyRequested = false
   private var pendingHidConnectDevice: BluetoothDevice? = null
+
+  var onSendBridgeMediaCommand: ((String) -> Boolean)? = null
+  var onLocalMediaStateChanged: ((MusicSyncState) -> Unit)? = null
 
   private val listenerComponent =
     ComponentName(context, WatchNotificationListenerService::class.java)
@@ -267,7 +271,7 @@ class MusicSyncManager(private val context: Context) {
         "Kronos Watch Remote",
         "Media Control Remote",
         "Kronos",
-        BluetoothHidDevice.SUBCLASS1_NONE,
+        BluetoothHidDevice.SUBCLASS1_COMBO,
         CONSUMER_CONTROL_HID_DESCRIPTOR,
       )
 
@@ -361,7 +365,7 @@ class MusicSyncManager(private val context: Context) {
       }
     }
 
-    return "Hubungkan 'Perangkat Input / Media' pada Bluetooth HP ke jam ini."
+    return "Aktifkan 'Perangkat Input' di Bluetooth HP atau nyalakan Mode Bridge HP."
   }
 
   @SuppressLint("MissingPermission")
@@ -730,6 +734,86 @@ class MusicSyncManager(private val context: Context) {
       )
     }
     updateSyncModeLabel()
+    onLocalMediaStateChanged?.invoke(_state.value)
+  }
+
+  fun setBridgeConnected(connected: Boolean) {
+    _state.update { it.copy(isBridgeMusicConnected = connected) }
+    updateSyncModeLabel()
+  }
+
+  fun applyBridgeMediaState(
+    title: String,
+    artist: String,
+    app: String,
+    isPlaying: Boolean,
+    volumePercent: Int,
+  ) {
+    _state.update {
+      it.copy(
+        isBridgeMusicConnected = true,
+        hasActiveSession = true,
+        trackTitle = title.ifBlank { it.trackTitle },
+        artistName = artist.ifBlank { it.artistName },
+        sourceAppName = app.ifBlank { it.sourceAppName },
+        isPlaying = isPlaying,
+        volumePercent = volumePercent.coerceIn(0, 100),
+      )
+    }
+    updateSyncModeLabel()
+  }
+
+  fun executeIncomingRemoteMediaCommand(cmd: String) {
+    when (cmd.uppercase()) {
+      CMD_PLAY_PAUSE -> {
+        val controller = activeController
+        if (controller != null) {
+          val playing =
+            controller.playbackState?.state == PlaybackState.STATE_PLAYING ||
+              controller.playbackState?.state == PlaybackState.STATE_BUFFERING
+          if (playing) {
+            controller.transportControls.pause()
+            dispatchControllerKey(controller, KeyEvent.KEYCODE_MEDIA_PAUSE)
+          } else {
+            controller.transportControls.play()
+            dispatchControllerKey(controller, KeyEvent.KEYCODE_MEDIA_PLAY)
+          }
+        } else {
+          dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        }
+      }
+      CMD_NEXT -> {
+        val controller = activeController
+        if (controller != null) {
+          controller.transportControls.skipToNext()
+          dispatchControllerKey(controller, KeyEvent.KEYCODE_MEDIA_NEXT)
+        } else {
+          dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+        }
+      }
+      CMD_PREV -> {
+        val controller = activeController
+        if (controller != null) {
+          controller.transportControls.skipToPrevious()
+          dispatchControllerKey(controller, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        } else {
+          dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        }
+      }
+      CMD_VOL_UP -> {
+        runCatching {
+          audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+        }
+      }
+      CMD_VOL_DOWN -> {
+        runCatching {
+          audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+        }
+      }
+    }
+    updateVolumePercent()
+    refreshMediaSessions()
+    onLocalMediaStateChanged?.invoke(_state.value)
   }
 
   private fun updateSyncModeLabel() {
@@ -737,9 +821,10 @@ class MusicSyncManager(private val context: Context) {
     val label =
       when {
         s.isHidConnected -> "Remote BT Aktif"
+        s.isBridgeMusicConnected -> "Bridge Musik Aktif"
         s.isAmsConnected -> "BLE Apple Sync"
         s.hasActiveSession -> "Media Sinkron"
-        s.connectedDeviceName.isNotBlank() -> "BT Terhubung"
+        s.connectedDeviceName.isNotBlank() -> "BT Terpasang • Remote Belum Aktif"
         !s.hasBluetoothPermission -> "Perlu Izin BT"
         s.isBluetoothEnabled -> "BT Siap"
         else -> "BT Mati"
@@ -769,6 +854,11 @@ class MusicSyncManager(private val context: Context) {
       return MusicCommandResult(handled = true, channel = "HID")
     }
 
+    if (onSendBridgeMediaCommand?.invoke(CMD_PLAY_PAUSE) == true) {
+      _state.update { it.copy(isPlaying = !it.isPlaying) }
+      return MusicCommandResult(handled = true, channel = "Bridge")
+    }
+
     if (sendAmsCommand(AMS_CMD_TOGGLE_PLAY_PAUSE)) {
       _state.update { it.copy(isPlaying = !it.isPlaying) }
       return MusicCommandResult(handled = true, channel = "AMS")
@@ -778,9 +868,9 @@ class MusicSyncManager(private val context: Context) {
     val hint =
       when {
         !hasBluetoothConnectPermission() -> "Izinkan Bluetooth dulu di kartu musik."
-        _state.value.connectedDeviceName.isNotBlank() && !_state.value.isHidConnected ->
-          "Ketuk 'Hubung Remote' atau aktifkan Akses Notifikasi."
-        else -> "Hubungkan HP via Bluetooth atau aktifkan Akses Notifikasi."
+        _state.value.connectedDeviceName.isNotBlank() ->
+          "Ketuk 'Hubung Remote' atau aktifkan Mode Bridge HP di Pengaturan HP."
+        else -> "Pasangkan HP via Bluetooth atau aktifkan Mode Bridge HP."
       }
     return MusicCommandResult(handled = false, channel = "AudioKey", hintMessage = hint)
   }
@@ -789,10 +879,14 @@ class MusicSyncManager(private val context: Context) {
     val controller = activeController
     if (controller != null) {
       controller.transportControls.skipToNext()
+      dispatchControllerKey(controller, KeyEvent.KEYCODE_MEDIA_NEXT)
       return MusicCommandResult(handled = true, channel = "MediaSession")
     }
     if (sendHidConsumerKey(HID_MASK_NEXT)) {
       return MusicCommandResult(handled = true, channel = "HID")
+    }
+    if (onSendBridgeMediaCommand?.invoke(CMD_NEXT) == true) {
+      return MusicCommandResult(handled = true, channel = "Bridge")
     }
     if (sendAmsCommand(AMS_CMD_NEXT_TRACK)) {
       return MusicCommandResult(handled = true, channel = "AMS")
@@ -802,8 +896,8 @@ class MusicSyncManager(private val context: Context) {
       handled = false,
       channel = "AudioKey",
       hintMessage =
-        if (!_state.value.isHidConnected && _state.value.connectedDeviceName.isNotBlank())
-          "Ketuk 'Hubung Remote' agar kontrol HP aktif."
+        if (!_state.value.isHidConnected && !_state.value.isBridgeMusicConnected)
+          "Remote belum aktif. Ketuk 'Hubung Remote' atau gunakan Bridge HP."
         else null,
     )
   }
@@ -812,10 +906,14 @@ class MusicSyncManager(private val context: Context) {
     val controller = activeController
     if (controller != null) {
       controller.transportControls.skipToPrevious()
+      dispatchControllerKey(controller, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
       return MusicCommandResult(handled = true, channel = "MediaSession")
     }
     if (sendHidConsumerKey(HID_MASK_PREV)) {
       return MusicCommandResult(handled = true, channel = "HID")
+    }
+    if (onSendBridgeMediaCommand?.invoke(CMD_PREV) == true) {
+      return MusicCommandResult(handled = true, channel = "Bridge")
     }
     if (sendAmsCommand(AMS_CMD_PREVIOUS_TRACK)) {
       return MusicCommandResult(handled = true, channel = "AMS")
@@ -826,6 +924,7 @@ class MusicSyncManager(private val context: Context) {
 
   fun volumeUp() {
     sendHidConsumerKey(HID_MASK_VOL_UP)
+    onSendBridgeMediaCommand?.invoke(CMD_VOL_UP)
     sendAmsCommand(AMS_CMD_VOLUME_UP)
     runCatching {
       audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
@@ -835,6 +934,7 @@ class MusicSyncManager(private val context: Context) {
 
   fun volumeDown() {
     sendHidConsumerKey(HID_MASK_VOL_DOWN)
+    onSendBridgeMediaCommand?.invoke(CMD_VOL_DOWN)
     sendAmsCommand(AMS_CMD_VOLUME_DOWN)
     runCatching {
       audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
@@ -872,16 +972,21 @@ class MusicSyncManager(private val context: Context) {
     val host = hidConnectedHost ?: return false
     if (!hidAppRegistered || !hasBluetoothConnectPermission()) return false
 
-    val sentPress = runCatching { hid.sendReport(host, 0, byteArrayOf(mask)) }.getOrDefault(false)
-    if (sentPress) {
-      hidExecutor.execute {
-        runCatching {
-          Thread.sleep(40L)
-          hid.sendReport(host, 0, byteArrayOf(0x00))
-        }
+    return runCatching {
+        val future =
+          hidExecutor.submit<Boolean> {
+            val pressed = runCatching { hid.sendReport(host, HID_REPORT_ID, byteArrayOf(mask)) }.getOrDefault(false)
+            if (pressed) {
+              runCatching {
+                Thread.sleep(60L)
+                hid.sendReport(host, HID_REPORT_ID, byteArrayOf(0x00))
+              }
+            }
+            pressed
+          }
+        future.get(250L, TimeUnit.MILLISECONDS)
       }
-    }
-    return sentPress
+      .getOrDefault(false)
   }
 
   @SuppressLint("MissingPermission")
@@ -935,12 +1040,13 @@ class MusicSyncManager(private val context: Context) {
     private const val PROFILE_A2DP_SINK = 11
     private const val PROFILE_AVRCP_CONTROLLER = 12
 
-    // Standard USB/Bluetooth HID Consumer Control Report Descriptor (1-byte bitmask for 5 media keys)
+    // Standard Bluetooth HID Consumer Control Report Descriptor with Report ID 1
     private val CONSUMER_CONTROL_HID_DESCRIPTOR =
       byteArrayOf(
         0x05.toByte(), 0x0C.toByte(), // Usage Page (Consumer Devices)
         0x09.toByte(), 0x01.toByte(), // Usage (Consumer Control)
         0xA1.toByte(), 0x01.toByte(), // Collection (Application)
+        0x85.toByte(), 0x01.toByte(), //   Report ID (1)
         0x15.toByte(), 0x00.toByte(), //   Logical Minimum (0)
         0x25.toByte(), 0x01.toByte(), //   Logical Maximum (1)
         0x75.toByte(), 0x01.toByte(), //   Report Size (1)
@@ -957,11 +1063,18 @@ class MusicSyncManager(private val context: Context) {
         0xC0.toByte(),                // End Collection
       )
 
+    private const val HID_REPORT_ID = 1
     private const val HID_MASK_PLAY_PAUSE: Byte = 0x01
     private const val HID_MASK_NEXT: Byte = 0x02
     private const val HID_MASK_PREV: Byte = 0x04
     private const val HID_MASK_VOL_UP: Byte = 0x08
     private const val HID_MASK_VOL_DOWN: Byte = 0x10
+
+    const val CMD_PLAY_PAUSE = "PLAY_PAUSE"
+    const val CMD_NEXT = "NEXT"
+    const val CMD_PREV = "PREV"
+    const val CMD_VOL_UP = "VOL_UP"
+    const val CMD_VOL_DOWN = "VOL_DOWN"
 
     private val AMS_SERVICE_UUID = UUID.fromString("89D3502B-0F36-433A-8EF4-C502AD55F8DC")
     private val AMS_REMOTE_COMMAND_UUID = UUID.fromString("9B3C81D8-57B1-4A8A-B8DF-0E56F7CA51C2")

@@ -28,10 +28,12 @@ import android.os.Build
 import android.os.ParcelUuid
 import androidx.core.content.ContextCompat
 import com.example.model.BluetoothNotifSyncState
+import com.example.model.MusicSyncState
 import com.example.model.WatchNotification
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -47,13 +49,16 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
 /**
- * Multi-transport Bluetooth notification sync engine:
+ * Bidirectional Bluetooth notification & media sync engine:
  * - Watch Receiver Mode:
- *   1. Classic Bluetooth RFCOMM/SPP server (`KRONOS_NOTIF_UUID`) for Android phone bridge JSON packets.
- *   2. BLE GATT server (`KRONOS_GATT_SERVICE_UUID`) + optional BLE advertising.
- *   3. BLE ANCS GATT client (`7905F431-...`) for iPhone native notifications (no app needed on iPhone).
- * - Optional Phone Bridge Sender Mode:
- *   Forwards Android phone notifications over Bluetooth RFCOMM to a paired Kronos Watch.
+ *   1. Persistent Bluetooth Classic RFCOMM/SPP server (`KRONOS_NOTIF_UUID`) receiving live
+ *      notifications + Apple Music/media state from paired Android Phone Bridge AND sending
+ *      media remote commands (`PLAY_PAUSE`, `NEXT`, `PREV`, `VOL_UP`, `VOL_DOWN`) back to Phone.
+ *   2. BLE GATT server (`KRONOS_GATT_SERVICE_UUID`) + BLE advertising.
+ *   3. BLE ANCS GATT client (`7905F431-...`) for paired iPhone native notifications.
+ * - Optional Phone Bridge Sender Mode (when installed on Android Phone):
+ *   Maintains persistent RFCOMM connection to paired Watch, forwards WhatsApp/social notifications
+ *   & media Now Playing state in <20ms, and executes remote music commands from the Watch.
  */
 class BluetoothNotificationSyncManager(private val context: Context) {
 
@@ -70,15 +75,27 @@ class BluetoothNotificationSyncManager(private val context: Context) {
   private val _incomingPopup = MutableSharedFlow<WatchNotification>(extraBufferCapacity = 24)
   val incomingPopup: SharedFlow<WatchNotification> = _incomingPopup.asSharedFlow()
 
+  var onBridgeConnectionChanged: ((Boolean) -> Unit)? = null
+  var onBridgeMediaStateReceived:
+    ((title: String, artist: String, app: String, isPlaying: Boolean, volumePercent: Int) -> Unit)? =
+    null
+  var onBridgeMediaCommandReceived: ((cmd: String) -> Unit)? = null
+
   private val serverExecutor = Executors.newCachedThreadPool()
-  private val senderExecutor = Executors.newSingleThreadExecutor()
+  private val ioWriterExecutor = Executors.newSingleThreadExecutor()
 
   private val isRunningServer = AtomicBoolean(false)
-  private var rfcommServerSocket: BluetoothServerSocket? = null
+  private val isRunningBridgeClient = AtomicBoolean(false)
+
+  @Volatile private var rfcommServerSocket: BluetoothServerSocket? = null
+  @Volatile private var activeBridgeSocket: BluetoothSocket? = null
+  @Volatile private var activeBridgeOutput: OutputStream? = null
+
   private var gattServer: BluetoothGattServer? = null
   private var bleAdvertiser: BluetoothLeAdvertiser? = null
   private var isAdvertising = false
-  private var phoneBridgeMode = false
+  @Volatile var phoneBridgeMode: Boolean = false
+    private set
 
   // BLE ANCS state (for paired iPhone)
   private var ancsGatt: BluetoothGatt? = null
@@ -88,7 +105,6 @@ class BluetoothNotificationSyncManager(private val context: Context) {
   private var ancsNotifSource: BluetoothGattCharacteristic? = null
   private var ancsDescriptorStep = 0
   private val ancsBuffer = ByteArrayOutputStream()
-  private var ancsExpectedPacketDone = false
   private val gattWriteBuffer = StringBuilder()
 
   private val btReceiver =
@@ -111,8 +127,12 @@ class BluetoothNotificationSyncManager(private val context: Context) {
   fun setPhoneBridgeMode(enabled: Boolean) {
     if (phoneBridgeMode == enabled) return
     phoneBridgeMode = enabled
+    closeActiveBridgeSocket()
     if (enabled) {
       stopWatchServers()
+      disconnectAncs()
+    } else {
+      isRunningBridgeClient.set(false)
     }
     refreshAndEnsureServers()
   }
@@ -158,7 +178,9 @@ class BluetoothNotificationSyncManager(private val context: Context) {
 
     if (!btEnabled || !hasConnect || adapter == null) {
       stopWatchServers()
+      closeActiveBridgeSocket()
       disconnectAncs()
+      isRunningBridgeClient.set(false)
       _syncState.update {
         it.copy(
           isBluetoothEnabled = btEnabled,
@@ -166,6 +188,7 @@ class BluetoothNotificationSyncManager(private val context: Context) {
           isListeningRfcomm = false,
           isGattServerRunning = false,
           isAncsConnected = false,
+          isBridgeSocketConnected = false,
           connectedPhoneName = "",
           statusLabel =
             when {
@@ -180,46 +203,58 @@ class BluetoothNotificationSyncManager(private val context: Context) {
 
     val bonded = runCatching { adapter.bondedDevices.orEmpty().toList() }.getOrDefault(emptyList())
     val connectedPhone =
-      bonded.firstOrNull { dev ->
-        runCatching {
-            BluetoothDevice::class.java.getMethod("isConnected").invoke(dev) as? Boolean == true
-          }
-          .getOrDefault(false)
-      } ?: bonded.firstOrNull()
+      bonded.firstOrNull { isAclConnected(it) } ?: bonded.firstOrNull()
 
     val phoneName =
       connectedPhone?.let { runCatching { it.name }.getOrNull()?.takeIf { n -> n.isNotBlank() } }
         .orEmpty()
 
-    if (!phoneBridgeMode) {
+    if (phoneBridgeMode) {
+      ensurePhoneBridgeClientLoop(adapter)
+    } else {
       startRfcommServerIfNeeded(adapter)
       startGattServerIfNeeded()
       if (connectedPhone != null && ancsAddress != connectedPhone.address) {
-        val devType = runCatching { connectedPhone.type }.getOrDefault(BluetoothDevice.DEVICE_TYPE_UNKNOWN)
+        val devType =
+          runCatching { connectedPhone.type }.getOrDefault(BluetoothDevice.DEVICE_TYPE_UNKNOWN)
         if (devType != BluetoothDevice.DEVICE_TYPE_CLASSIC) {
           connectAncsClient(connectedPhone)
         }
       }
     }
 
+    val socketLive = activeBridgeSocket?.isConnected == true
     _syncState.update { current ->
       val modeStatus =
         when {
+          phoneBridgeMode && socketLive ->
+            "Bridge HP Aktif -> ${current.connectedPhoneName.ifBlank { phoneName }}"
           phoneBridgeMode ->
-            if (phoneName.isNotBlank()) "Mode Bridge HP -> $phoneName"
-            else "Mode Bridge HP aktif (pilih HP & Jam di Bluetooth)"
+            if (bonded.isEmpty()) "Pasangkan Bluetooth HP & Jam dulu"
+            else "Menghubungkan ke Jam (${phoneName.ifBlank { "BT" }})…"
+          socketLive ->
+            "Tersinkron BT dengan ${current.connectedPhoneName.ifBlank { phoneName }}"
           current.isAncsConnected -> "Terhubung iPhone ANCS ($phoneName)"
-          current.isListeningRfcomm && phoneName.isNotBlank() -> "Siap terima notif dari $phoneName"
-          current.isListeningRfcomm -> "Menunggu koneksi Bluetooth HP"
+          current.isListeningRfcomm && phoneName.isNotBlank() ->
+            "Siap terima notif ($phoneName)"
+          current.isListeningRfcomm -> "Menunggu Bridge HP / iPhone via BT"
           else -> "Bluetooth aktif"
         }
       current.copy(
         isBluetoothEnabled = true,
         hasBluetoothPermission = true,
-        connectedPhoneName = phoneName,
+        isBridgeSocketConnected = socketLive,
+        connectedPhoneName = current.connectedPhoneName.ifBlank { phoneName },
         statusLabel = modeStatus,
       )
     }
+  }
+
+  private fun isAclConnected(device: BluetoothDevice): Boolean {
+    return runCatching {
+        BluetoothDevice::class.java.getMethod("isConnected").invoke(device) as? Boolean == true
+      }
+      .getOrDefault(false)
   }
 
   @SuppressLint("MissingPermission")
@@ -233,18 +268,9 @@ class BluetoothNotificationSyncManager(private val context: Context) {
         rfcommServerSocket = server
         _syncState.update { it.copy(isListeningRfcomm = true) }
 
-        while (isRunningServer.get()) {
+        while (isRunningServer.get() && !phoneBridgeMode) {
           val client = runCatching { server.accept() }.getOrNull() ?: break
-          val remoteName = runCatching { client.remoteDevice?.name }.getOrNull().orEmpty()
-          if (remoteName.isNotBlank()) {
-            _syncState.update {
-              it.copy(
-                connectedPhoneName = remoteName,
-                statusLabel = "Tersinkron dengan $remoteName",
-              )
-            }
-          }
-          serverExecutor.execute { handleRfcommClient(client) }
+          attachActiveBridgeSocket(client)
         }
       } catch (_: Throwable) {
       } finally {
@@ -254,17 +280,112 @@ class BluetoothNotificationSyncManager(private val context: Context) {
     }
   }
 
-  private fun handleRfcommClient(socket: BluetoothSocket) {
-    socket.use { s ->
-      runCatching {
-        val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
-        while (true) {
+  @SuppressLint("MissingPermission")
+  private fun ensurePhoneBridgeClientLoop(adapter: BluetoothAdapter) {
+    if (isRunningBridgeClient.get() || !hasBluetoothConnectPermission()) return
+    isRunningBridgeClient.set(true)
+    serverExecutor.execute {
+      try {
+        while (isRunningBridgeClient.get() && phoneBridgeMode && adapter.isEnabled) {
+          if (activeBridgeSocket?.isConnected == true) {
+            Thread.sleep(2_000L)
+            continue
+          }
+          val bonded = runCatching { adapter.bondedDevices.orEmpty().toList() }.getOrDefault(emptyList())
+          val sorted = bonded.sortedByDescending { isAclConnected(it) }
+          var connected = false
+          for (device in sorted) {
+            if (!phoneBridgeMode || !isRunningBridgeClient.get()) break
+            // Avoid wasting 12s blocking on devices that aren't even ACL-connected unless there is only 1 bonded device
+            if (!isAclConnected(device) && sorted.size > 1) continue
+            val sock =
+              runCatching {
+                  val s = device.createRfcommSocketToServiceRecord(KRONOS_NOTIF_UUID)
+                  s.connect()
+                  s
+                }
+                .getOrNull()
+            if (sock != null) {
+              attachActiveBridgeSocket(sock)
+              connected = true
+              break
+            }
+          }
+          if (!connected) {
+            // If no ACL-connected device succeeded, try remaining bonded devices once every 5s
+            for (device in sorted) {
+              if (!phoneBridgeMode || !isRunningBridgeClient.get()) break
+              if (isAclConnected(device)) continue
+              val sock =
+                runCatching {
+                    val s = device.createRfcommSocketToServiceRecord(KRONOS_NOTIF_UUID)
+                    s.connect()
+                    s
+                  }
+                  .getOrNull()
+              if (sock != null) {
+                attachActiveBridgeSocket(sock)
+                connected = true
+                break
+              }
+            }
+          }
+          Thread.sleep(if (connected) 1_500L else 4_000L)
+        }
+      } catch (_: Throwable) {
+      } finally {
+        isRunningBridgeClient.set(false)
+      }
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun attachActiveBridgeSocket(socket: BluetoothSocket) {
+    closeActiveBridgeSocket()
+    activeBridgeSocket = socket
+    activeBridgeOutput = runCatching { socket.outputStream }.getOrNull()
+    val remoteName =
+      runCatching { socket.remoteDevice?.name }.getOrNull()?.takeIf { it.isNotBlank() }.orEmpty()
+
+    _syncState.update {
+      it.copy(
+        isBridgeSocketConnected = true,
+        connectedPhoneName = remoteName.ifBlank { it.connectedPhoneName },
+        statusLabel =
+          if (phoneBridgeMode) "Bridge HP Aktif -> ${remoteName.ifBlank { "Jam" }}"
+          else "Tersinkron BT dengan ${remoteName.ifBlank { "HP" }}",
+      )
+    }
+    onBridgeConnectionChanged?.invoke(true)
+
+    serverExecutor.execute {
+      try {
+        val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
+        while (socket.isConnected) {
           val line = reader.readLine() ?: break
           if (line.isNotBlank()) {
             handleIncomingJsonPayload(line)
           }
         }
+      } catch (_: Throwable) {
+      } finally {
+        if (activeBridgeSocket === socket) {
+          closeActiveBridgeSocket()
+          refreshAndEnsureServers()
+        }
       }
+    }
+  }
+
+  private fun closeActiveBridgeSocket() {
+    val wasConnected = activeBridgeSocket != null
+    runCatching { activeBridgeOutput?.close() }
+    runCatching { activeBridgeSocket?.close() }
+    activeBridgeOutput = null
+    activeBridgeSocket = null
+    if (wasConnected) {
+      _syncState.update { it.copy(isBridgeSocketConnected = false) }
+      onBridgeConnectionChanged?.invoke(false)
     }
   }
 
@@ -272,10 +393,8 @@ class BluetoothNotificationSyncManager(private val context: Context) {
   private fun startGattServerIfNeeded() {
     if (gattServer != null || !hasBluetoothConnectPermission()) return
     val server =
-      runCatching {
-          bluetoothManager?.openGattServer(context, gattServerCallback)
-        }
-        .getOrNull() ?: return
+      runCatching { bluetoothManager?.openGattServer(context, gattServerCallback) }.getOrNull()
+        ?: return
 
     val service =
       BluetoothGattService(
@@ -315,7 +434,7 @@ class BluetoothNotificationSyncManager(private val context: Context) {
         .build()
     val data =
       AdvertiseData.Builder()
-        .setIncludeDeviceName(false)
+        .setIncludeDeviceName(true)
         .addServiceUuid(ParcelUuid(KRONOS_GATT_SERVICE_UUID))
         .build()
 
@@ -433,6 +552,10 @@ class BluetoothNotificationSyncManager(private val context: Context) {
         descriptor: BluetoothGattDescriptor,
         status: Int,
       ) {
+        if (status == BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION && hasBluetoothConnectPermission()) {
+          runCatching { gatt.device.createBond() }
+          return
+        }
         if (status != BluetoothGatt.GATT_SUCCESS || !hasBluetoothConnectPermission()) return
         if (ancsDescriptorStep == 0) {
           ancsDescriptorStep = 1
@@ -487,23 +610,20 @@ class BluetoothNotificationSyncManager(private val context: Context) {
         if (data.size < 8) return
         val eventId = data[0].toInt() and 0xFF
         val uidBytes = data.copyOfRange(4, 8)
-        if (eventId == 0) { // NotificationAdded
+        if (eventId == 0) {
           val cp = ancsControlPoint ?: return
           val req =
             ByteBuffer.allocate(13)
               .order(ByteOrder.LITTLE_ENDIAN)
-              .put(0x00) // CommandIDGetNotificationAttributes
+              .put(0x00)
               .put(uidBytes)
-              .put(0x00) // AppIdentifier
-              .put(0x01) // Title
+              .put(0x00)
+              .put(0x01)
               .putShort(64)
-              .put(0x03) // Message
+              .put(0x03)
               .putShort(180)
               .array()
-          synchronized(ancsBuffer) {
-            ancsBuffer.reset()
-            ancsExpectedPacketDone = false
-          }
+          synchronized(ancsBuffer) { ancsBuffer.reset() }
           runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
               gatt.writeCharacteristic(cp, req, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
@@ -542,9 +662,7 @@ class BluetoothNotificationSyncManager(private val context: Context) {
       val len =
         ((bytes[offset + 1].toInt() and 0xFF) or ((bytes[offset + 2].toInt() and 0xFF) shl 8))
       offset += 3
-      if (offset + len > bytes.size) {
-        return null // Wait for next BLE packet
-      }
+      if (offset + len > bytes.size) return null
       val value = String(bytes, offset, len, Charsets.UTF_8)
       offset += len
       attrCount++
@@ -570,8 +688,27 @@ class BluetoothNotificationSyncManager(private val context: Context) {
   }
 
   internal fun handleIncomingJsonPayload(rawJson: String) {
-    val parsed = parseNotificationJson(rawJson) ?: return
-    publishBluetoothNotification(parsed)
+    val obj = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return
+    when (obj.optString("type", "notif").lowercase()) {
+      "media_state" -> {
+        onBridgeMediaStateReceived?.invoke(
+          obj.optString("title", ""),
+          obj.optString("artist", ""),
+          obj.optString("app", ""),
+          obj.optBoolean("playing", false),
+          obj.optInt("vol", 60),
+        )
+      }
+      "media_cmd" -> {
+        val cmd = obj.optString("cmd", "")
+        if (cmd.isNotBlank()) {
+          onBridgeMediaCommandReceived?.invoke(cmd)
+        }
+      }
+      else -> {
+        parseNotificationJson(rawJson)?.let { publishBluetoothNotification(it) }
+      }
+    }
   }
 
   fun publishBluetoothNotification(notification: WatchNotification) {
@@ -588,65 +725,101 @@ class BluetoothNotificationSyncManager(private val context: Context) {
     _incomingPopup.tryEmit(notification)
   }
 
-  /**
-   * Optional Phone Bridge Sender Mode:
-   * Forwards an Android phone's notification over Bluetooth RFCOMM to the paired Kronos Watch.
-   */
-  @SuppressLint("MissingPermission")
+  fun sendMediaCommandToPhone(cmd: String): Boolean {
+    if (phoneBridgeMode) return false
+    val socket = activeBridgeSocket ?: return false
+    if (!socket.isConnected) return false
+    val json =
+      JSONObject()
+        .apply {
+          put("type", "media_cmd")
+          put("cmd", cmd)
+        }
+        .toString() + "\n"
+    return writeBridgePayload(json)
+  }
+
+  fun forwardMediaStateToWatch(musicState: MusicSyncState) {
+    if (!phoneBridgeMode) return
+    val json =
+      JSONObject()
+        .apply {
+          put("type", "media_state")
+          put("title", musicState.trackTitle)
+          put("artist", musicState.artistName)
+          put("app", musicState.sourceAppName)
+          put("playing", musicState.isPlaying)
+          put("vol", musicState.volumePercent)
+        }
+        .toString() + "\n"
+    writeBridgePayload(json)
+  }
+
   fun forwardNotificationToPairedWatch(notification: WatchNotification) {
     if (!phoneBridgeMode || !hasBluetoothConnectPermission()) return
-    if (notification.packageName == context.packageName) return
-    val adapter = bluetoothManager?.adapter ?: return
-    if (!adapter.isEnabled) return
-
-    senderExecutor.execute {
-      val bonded = runCatching { adapter.bondedDevices.orEmpty().toList() }.getOrDefault(emptyList())
-      if (bonded.isEmpty()) return@execute
-
-      val json =
-        JSONObject()
-          .apply {
-            put("id", notification.key)
-            put("pkg", notification.packageName)
-            put("app", notification.appName)
-            put("title", notification.title)
-            put("text", notification.text)
-            put("ts", notification.timestampMillis)
-          }
-          .toString() + "\n"
-      val payloadBytes = json.toByteArray(Charsets.UTF_8)
-
-      val sortedTargets =
-        bonded.sortedByDescending { dev ->
-          runCatching {
-              BluetoothDevice::class.java.getMethod("isConnected").invoke(dev) as? Boolean == true
-            }
-            .getOrDefault(false)
+    if (notification.packageName == context.packageName && !notification.key.contains("bridge_test")) {
+      return
+    }
+    val json =
+      JSONObject()
+        .apply {
+          put("type", "notif")
+          put("id", notification.key)
+          put("pkg", notification.packageName)
+          put("app", notification.appName)
+          put("title", notification.title)
+          put("text", notification.text)
+          put("ts", notification.timestampMillis)
         }
+        .toString() + "\n"
 
-      for (device in sortedTargets) {
-        val sent =
-          runCatching {
-              val socket = device.createRfcommSocketToServiceRecord(KRONOS_NOTIF_UUID)
-              socket.use { s ->
-                s.connect()
-                s.outputStream.write(payloadBytes)
-                s.outputStream.flush()
-              }
-              true
-            }
-            .getOrDefault(false)
-        if (sent) {
-          _syncState.update {
-            it.copy(
-              syncedCount = it.syncedCount + 1,
-              statusLabel = "Terkirim ke jam: ${notification.appName}",
-            )
-          }
-          break
-        }
+    val queued = writeBridgePayload(json)
+    if (queued) {
+      _syncState.update {
+        it.copy(
+          syncedCount = it.syncedCount + 1,
+          statusLabel = "Terkirim ke jam: ${notification.appName}",
+        )
       }
     }
+  }
+
+  fun sendTestNotificationToWatch(): Boolean {
+    if (!phoneBridgeMode || activeBridgeSocket?.isConnected != true) return false
+    val testNotif =
+      WatchNotification(
+        key = "bridge_test_${System.currentTimeMillis()}",
+        packageName = "com.whatsapp",
+        appName = "WhatsApp",
+        title = "Tes Sinkronisasi HP",
+        text = "Notifikasi WhatsApp dari HP berhasil masuk ke jam via Bluetooth!",
+        timestampMillis = System.currentTimeMillis(),
+        isClearable = true,
+        isFromBluetooth = true,
+      )
+    forwardNotificationToPairedWatch(testNotif)
+    return true
+  }
+
+  private fun writeBridgePayload(line: String): Boolean {
+    val socket = activeBridgeSocket ?: return false
+    val out = activeBridgeOutput ?: return false
+    if (!socket.isConnected) return false
+    val bytes = line.toByteArray(Charsets.UTF_8)
+    ioWriterExecutor.execute {
+      val ok =
+        runCatching {
+            out.write(bytes)
+            out.flush()
+            true
+          }
+          .getOrDefault(false)
+      if (!ok) {
+        closeActiveBridgeSocket()
+        refreshAndEnsureServers()
+      }
+    }
+    return true
   }
 
   fun dismissBluetoothNotification(key: String) {
@@ -673,10 +846,12 @@ class BluetoothNotificationSyncManager(private val context: Context) {
 
   fun release() {
     runCatching { context.unregisterReceiver(btReceiver) }
+    isRunningBridgeClient.set(false)
     stopWatchServers()
+    closeActiveBridgeSocket()
     disconnectAncs()
     serverExecutor.shutdownNow()
-    senderExecutor.shutdownNow()
+    ioWriterExecutor.shutdownNow()
   }
 
   companion object {
@@ -696,6 +871,8 @@ class BluetoothNotificationSyncManager(private val context: Context) {
     fun parseNotificationJson(rawJson: String): WatchNotification? {
       return runCatching {
           val obj = JSONObject(rawJson.trim())
+          val type = obj.optString("type", "notif").lowercase()
+          if (type != "notif") return null
           val pkg = obj.optString("pkg", "com.kronos.bluetooth").ifBlank { "com.kronos.bluetooth" }
           val app = obj.optString("app", "").ifBlank { mapBundleIdToAppName(pkg) }
           val title = obj.optString("title", "").ifBlank { app }

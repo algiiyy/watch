@@ -23,12 +23,11 @@ import androidx.lifecycle.viewModelScope
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
-import com.example.data.BluetoothNotificationSyncManager
 import com.example.data.HealthSensorManager
 import com.example.data.InstalledAppsRepository
-import com.example.data.MusicSyncManager
 import com.example.data.WatchPreferences
 import com.example.data.WatchPreferencesRepository
+import com.example.data.WatchSyncHub
 import com.example.model.AppDrawerStyle
 import com.example.model.BluetoothNotifSyncState
 import com.example.model.HealthSnapshot
@@ -42,6 +41,7 @@ import com.example.model.WatchPermissionStatus
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.example.service.BluetoothSyncForegroundService
 import com.example.service.CompanionSettingsPatch
 import com.example.service.WatchCompanionServer
 import com.example.service.WatchNotificationListenerService
@@ -98,8 +98,9 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
   private val prefsRepo = WatchPreferencesRepository(appContext)
   private val appsRepo = InstalledAppsRepository(appContext)
   private val sensorManager = HealthSensorManager(appContext)
-  private val musicSyncManager = MusicSyncManager(appContext)
-  private val bluetoothNotifSyncManager = BluetoothNotificationSyncManager(appContext)
+  private val syncHub = WatchSyncHub.get(appContext)
+  private val musicSyncManager = syncHub.musicSyncManager
+  private val bluetoothNotifSyncManager = syncHub.bluetoothSyncManager
 
   private val _uiState = MutableStateFlow(WatchUiState())
   val uiState: StateFlow<WatchUiState> = _uiState.asStateFlow()
@@ -351,6 +352,11 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
           )
         }
         bluetoothNotifSyncManager.setPhoneBridgeMode(prefs.phoneBridgeModeEnabled)
+        if (prefs.phoneBridgeModeEnabled) {
+          BluetoothSyncForegroundService.startIfPermitted(appContext)
+        } else {
+          BluetoothSyncForegroundService.stop(appContext)
+        }
         if (wasPowerSaver != prefs.powerSaverEnabled && sensorManager.hasStepPermission()) {
           sensorManager.restartStepTracking(prefs.powerSaverEnabled)
         }
@@ -374,9 +380,8 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     }
     viewModelScope.launch {
       WatchNotificationListenerService.incomingNotifications.collect { notif ->
-        if (_uiState.value.preferences.phoneBridgeModeEnabled) {
-          bluetoothNotifSyncManager.forwardNotificationToPairedWatch(notif)
-        } else {
+        // Forwarding in Bridge Mode is handled directly in background by WatchNotificationListenerService -> WatchSyncHub.
+        if (!_uiState.value.preferences.phoneBridgeModeEnabled) {
           showNotificationPopup(notif)
         }
       }
@@ -763,10 +768,27 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     hapticTick()
     viewModelScope.launch { prefsRepo.setPhoneBridgeModeEnabled(enabled) }
     bluetoothNotifSyncManager.setPhoneBridgeMode(enabled)
-    showBanner(
-      if (enabled) "Mode Bridge HP aktif: notif HP dikirim ke jam"
-      else "Mode Jam aktif: siap terima notif dari HP"
-    )
+    if (enabled) {
+      BluetoothSyncForegroundService.startIfPermitted(appContext)
+      if (!_uiState.value.notificationAccessEnabled) {
+        showBanner("Bridge aktif: izinkan Akses Notifikasi HP!")
+      } else {
+        showBanner("Mode Bridge HP aktif: notif & musik disinkron")
+      }
+    } else {
+      BluetoothSyncForegroundService.stop(appContext)
+      showBanner("Mode Jam aktif: siap terima notif dari HP")
+    }
+  }
+
+  fun sendBridgeTestNotification() {
+    hapticTick()
+    val sent = bluetoothNotifSyncManager.sendTestNotificationToWatch()
+    if (sent) {
+      showBanner("Tes notif dikirim ke Jam via Bluetooth!")
+    } else {
+      showBanner("Jam belum tersambung BT socket. Buka Kronos di Jam dulu.")
+    }
   }
 
   fun refreshBluetoothNotifSync() {
@@ -1048,8 +1070,6 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     super.onCleared()
     runCatching { appContext.unregisterReceiver(systemReceiver) }
     companionServer.stop()
-    musicSyncManager.release()
-    bluetoothNotifSyncManager.release()
     sensorManager.stopStepTracking()
     sensorManager.stopHeartRateMeasurement()
   }

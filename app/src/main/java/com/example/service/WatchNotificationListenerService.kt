@@ -14,6 +14,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.session.MediaSession
 import android.os.Build
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
@@ -21,6 +22,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.WatchSyncHub
 import com.example.model.WatchNotification
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -52,13 +54,15 @@ class WatchNotificationListenerService : NotificationListenerService() {
       val flags = sbn.notification.flags
       val isSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
       val isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0
-      if (!isSummary && !isOngoing) {
+      val isOwnOngoing = sbn.packageName == applicationContext.packageName && isOngoing
+      if (!isSummary && !isOngoing && !isOwnOngoing) {
         val mapped = mapStatusBarNotification(sbn)
         val signature = "${sbn.postTime}|${mapped.title}|${mapped.text}"
         val prevSig = seenNotificationSignatures[sbn.key]
         if (prevSig != signature) {
           seenNotificationSignatures[sbn.key] = signature
           _incomingNotifications.tryEmit(mapped)
+          runCatching { WatchSyncHub.get(applicationContext).onSystemNotificationPosted(mapped) }
         }
       }
     }
@@ -77,7 +81,11 @@ class WatchNotificationListenerService : NotificationListenerService() {
         .asSequence()
         .filter { sbn ->
           val flags = sbn.notification.flags
-          (flags and Notification.FLAG_GROUP_SUMMARY) == 0
+          val isSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+          val isOwnOngoing =
+            sbn.packageName == applicationContext.packageName &&
+              (flags and Notification.FLAG_ONGOING_EVENT) != 0
+          !isSummary && !isOwnOngoing
         }
         .map { sbn ->
           val item = mapStatusBarNotification(sbn)
@@ -102,15 +110,41 @@ class WatchNotificationListenerService : NotificationListenerService() {
         }
       }
     _activeMediaToken.value = mediaToken
+    runCatching { WatchSyncHub.get(applicationContext).onMediaTokenUpdated(mediaToken) }
   }
 
   private fun mapStatusBarNotification(sbn: StatusBarNotification): WatchNotification {
     val pm = applicationContext.packageManager
-    val extras = sbn.notification.extras
-    val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-    val text =
+    val extras = sbn.notification.extras ?: Bundle.EMPTY
+
+    // Support WhatsApp / Telegram / Instagram MessagingStyle notifications
+    var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+    var text =
       extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
         ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+
+    @Suppress("DEPRECATION")
+    val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+    if (!messages.isNullOrEmpty()) {
+      val lastBundle = messages.lastOrNull() as? Bundle
+      val msgText = lastBundle?.getCharSequence("text")?.toString()?.trim().orEmpty()
+      val msgSender = lastBundle?.getCharSequence("sender")?.toString()?.trim().orEmpty()
+      if (msgText.isNotBlank()) {
+        text = msgText
+      }
+      if (msgSender.isNotBlank() && (title.isBlank() || title.contains("pesan", ignoreCase = true))) {
+        title = msgSender
+      }
+    }
+
+    if (text.isBlank()) {
+      val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+      val lastLine = lines?.lastOrNull()?.toString()?.trim().orEmpty()
+      if (lastLine.isNotBlank()) {
+        text = lastLine
+      }
+    }
+
     val appInfo = runCatching { pm.getApplicationInfo(sbn.packageName, 0) }.getOrNull()
     val appName = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: sbn.packageName
     val icon = runCatching { pm.getApplicationIcon(sbn.packageName) }.getOrNull()

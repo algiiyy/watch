@@ -85,11 +85,40 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("settings_open_permissions_btn").performScrollTo().assertIsDisplayed()
-    composeTestRule.onNodeWithTag("settings_phone_bridge_switch").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("settings_phone_bridge_switch").performScrollTo().performClick()
+    composeTestRule.waitUntilAtLeastOneExists(
+      hasTestTag("settings_bridge_test_btn"),
+      timeoutMillis = 3000L,
+    )
+    composeTestRule.onNodeWithTag("settings_bridge_test_btn").performScrollTo().assertIsDisplayed()
+    // Turn Phone Bridge back off so default watch receiver state remains clean
+    composeTestRule.onNodeWithTag("settings_phone_bridge_switch").performScrollTo().performClick()
+    composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("settings_open_companion_qr_btn").performScrollTo().performClick()
     composeTestRule.waitUntilAtLeastOneExists(hasTestTag("companion_qr_code"), timeoutMillis = 3000L)
     composeTestRule.onNodeWithTag("companion_qr_code").assertIsDisplayed()
+  }
+
+  @Test
+  fun `watch sync hub updates music state and handles bridge media commands`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val hub = com.example.data.WatchSyncHub.get(context)
+
+    hub.bluetoothSyncManager.handleIncomingJsonPayload(
+      """{"type":"media_state","title":"Midnight City","artist":"M83","app":"Apple Music","playing":true,"vol":82}"""
+    )
+
+    val musicState = hub.musicSyncManager.state.value
+    assertEquals("Midnight City", musicState.trackTitle)
+    assertEquals("M83", musicState.artistName)
+    assertEquals("Apple Music", musicState.sourceAppName)
+    assertEquals(true, musicState.isPlaying)
+    assertEquals(82, musicState.volumePercent)
+    assertEquals(true, musicState.isBridgeMusicConnected)
+
+    // Verify incoming media command executes cleanly without exception
+    hub.bluetoothSyncManager.handleIncomingJsonPayload("""{"type":"media_cmd","cmd":"VOL_UP"}""")
   }
 
   @OptIn(ExperimentalTestApi::class)

@@ -61,12 +61,14 @@ fun SettingsScreen(
   nowMillis: Long,
   preferences: WatchPreferences,
   bluetoothNotifSync: BluetoothNotifSyncState = BluetoothNotifSyncState(),
+  notificationAccessEnabled: Boolean = false,
   onSelectWatchFace: (WatchFaceStyle) -> Unit,
   onSelectDrawerStyle: (AppDrawerStyle) -> Unit,
   onSetUseWatchStyleIcons: (Boolean) -> Unit,
   onOpenWallpaperCompanion: () -> Unit,
   onOpenPermissionsSetup: () -> Unit = {},
   onSetPhoneBridgeMode: (Boolean) -> Unit = {},
+  onSendBridgeTest: () -> Unit = {},
   onTogglePowerSaver: () -> Unit,
   onSetPinLockEnabled: (Boolean) -> Unit,
   onSetPinCode: (String) -> Unit,
@@ -478,6 +480,67 @@ fun SettingsScreen(
               ),
             modifier = Modifier.testTag("settings_phone_bridge_switch"),
           )
+        }
+
+        if (preferences.phoneBridgeModeEnabled) {
+          if (!notificationAccessEnabled) {
+            Box(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(m.dp(10f)))
+                  .background(Color(0x33FF9F0A))
+                  .border(0.8.dp, Color(0x88FF9F0A), RoundedCornerShape(m.dp(10f)))
+                  .clickable {
+                    runCatching {
+                      context.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      )
+                    }
+                  }
+                  .padding(horizontal = m.dp(8f), vertical = m.dp(6f))
+                  .testTag("settings_bridge_notif_access_btn"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = "Wajib: Aktifkan Akses Notifikasi HP",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(9f)),
+                color = Color(0xFFFFD60A),
+              )
+            }
+          }
+
+          Box(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(m.dp(10f)))
+                .background(
+                  if (bluetoothNotifSync.isBridgeSocketConnected) PowerSaverGreen.copy(alpha = 0.22f)
+                  else WatchSurfaceElevated
+                )
+                .border(
+                  0.8.dp,
+                  if (bluetoothNotifSync.isBridgeSocketConnected) PowerSaverGreen else WatchCyan.copy(alpha = 0.5f),
+                  RoundedCornerShape(m.dp(10f)),
+                )
+                .clickable(onClick = onSendBridgeTest)
+                .padding(horizontal = m.dp(8f), vertical = m.dp(6f))
+                .testTag("settings_bridge_test_btn"),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text =
+                if (bluetoothNotifSync.isBridgeSocketConnected) "Kirim Tes Notif ke Jam (Aktif)"
+                else "Tes Kirim Notif ke Jam via BT",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(9.5f)),
+              color =
+                if (bluetoothNotifSync.isBridgeSocketConnected) PowerSaverGreen
+                else WatchCyan,
+            )
+          }
         }
       }
 

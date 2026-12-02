@@ -719,14 +719,20 @@ private fun ControlCenterMusicSyncCard(
   val albumBitmap = remember(musicSync.albumArt) { musicSync.albumArt?.asImageBitmap() }
 
   val isRemoteReady =
-    musicSync.isHidConnected || musicSync.isAmsConnected || musicSync.hasActiveSession
+    musicSync.isHidConnected ||
+      musicSync.isAmsConnected ||
+      musicSync.hasActiveSession ||
+      musicSync.isBridgeMusicConnected
 
   val btStatusLabel =
     when {
       !musicSync.hasBluetoothPermission -> "Izinkan BT"
+      musicSync.isBridgeMusicConnected ->
+        "Bridge • ${musicSync.connectedDeviceName.ifBlank { "HP" }}"
       musicSync.isHidConnected ->
         musicSync.connectedDeviceName.ifBlank { "Remote Aktif" }
-      musicSync.connectedDeviceName.isNotBlank() -> musicSync.connectedDeviceName
+      musicSync.isAmsConnected -> "Apple AMS"
+      musicSync.connectedDeviceName.isNotBlank() -> "Belum Remote"
       musicSync.isBluetoothEnabled -> "BT Siap"
       else -> "BT Mati"
     }
@@ -734,7 +740,7 @@ private fun ControlCenterMusicSyncCard(
     when {
       !musicSync.hasBluetoothPermission -> WatchBatteryAmber
       isRemoteReady -> WatchBatteryGreen
-      musicSync.connectedDeviceName.isNotBlank() -> WatchCyan
+      musicSync.connectedDeviceName.isNotBlank() -> WatchBatteryAmber
       musicSync.isBluetoothEnabled -> WatchCyan
       else -> WatchTextSecondary
     }
@@ -746,7 +752,7 @@ private fun ControlCenterMusicSyncCard(
         .liquidGlassSurface(
           shape = RoundedCornerShape(m.dp(18f)),
           tint = accent,
-          isActive = musicSync.isPlaying || isRemoteReady || musicSync.connectedDeviceName.isNotBlank(),
+          isActive = musicSync.isPlaying || isRemoteReady,
           powerSaverMode = powerSaverMode,
         )
         .padding(horizontal = m.dp(9f), vertical = m.dp(8f))
@@ -803,7 +809,7 @@ private fun ControlCenterMusicSyncCard(
           Text(
             text =
               musicSync.trackTitle.ifBlank {
-                if (musicSync.connectedDeviceName.isNotBlank()) "Musik Terhubung"
+                if (isRemoteReady) "Musik Siap Dikontrol"
                 else "Apple Music Sync"
               },
             style =
@@ -822,7 +828,7 @@ private fun ControlCenterMusicSyncCard(
               musicSync.artistName.isNotBlank() -> musicSync.artistName
               musicSync.sourceAppName.isNotBlank() -> musicSync.sourceAppName
               musicSync.syncModeLabel.isNotBlank() -> musicSync.syncModeLabel
-              musicSync.connectedDeviceName.isNotBlank() -> "Siap hubung Remote BT"
+              musicSync.connectedDeviceName.isNotBlank() -> "Pasangkan HID atau Bridge HP"
               else -> "Hubungkan HP via Bluetooth"
             }
           Text(
@@ -845,7 +851,7 @@ private fun ControlCenterMusicSyncCard(
             .liquidGlassSurface(
               shape = RoundedCornerShape(50),
               tint = btStatusColor,
-              isActive = musicSync.connectedDeviceName.isNotBlank(),
+              isActive = isRemoteReady,
               powerSaverMode = powerSaverMode,
               borderWidth = 0.8.dp,
             )
@@ -911,7 +917,7 @@ private fun ControlCenterMusicSyncCard(
           overflow = TextOverflow.Ellipsis,
         )
       }
-    } else if (musicSync.isBluetoothEnabled && !musicSync.isHidConnected && !musicSync.isAmsConnected && !musicSync.hasActiveSession) {
+    } else if (musicSync.isBluetoothEnabled && !isRemoteReady) {
       val connectInteraction = remember { MutableInteractionSource() }
       Box(
         modifier =
@@ -920,7 +926,7 @@ private fun ControlCenterMusicSyncCard(
             .liquidGlassPressScale(connectInteraction, powerSaverMode)
             .liquidGlassSurface(
               shape = RoundedCornerShape(50),
-              tint = if (musicSync.connectedDeviceName.isNotBlank()) WatchBatteryGreen else WatchCyan,
+              tint = if (musicSync.connectedDeviceName.isNotBlank()) WatchBatteryAmber else WatchCyan,
               isActive = musicSync.connectedDeviceName.isNotBlank(),
               powerSaverMode = powerSaverMode,
               borderWidth = 0.8.dp,
@@ -936,7 +942,7 @@ private fun ControlCenterMusicSyncCard(
       ) {
         Text(
           text =
-            if (musicSync.hasPairedDevices) "Hubung Remote BT ke HP"
+            if (musicSync.hasPairedDevices) "Hubung Remote BT / Aktifkan Bridge HP"
             else "Hubungkan HP via Bluetooth",
           style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(8.6f)),
           color = Color.White,
