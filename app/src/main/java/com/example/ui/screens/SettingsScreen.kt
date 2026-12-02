@@ -22,8 +22,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.WatchPreferences
 import com.example.model.AppDrawerStyle
+import com.example.model.BluetoothNotifSyncState
 import com.example.model.WatchFaceStyle
 import com.example.ui.components.WatchHeaderBar
 import com.example.ui.theme.LocalWatchMetrics
@@ -57,10 +60,13 @@ import com.example.ui.theme.WatchTextSecondary
 fun SettingsScreen(
   nowMillis: Long,
   preferences: WatchPreferences,
+  bluetoothNotifSync: BluetoothNotifSyncState = BluetoothNotifSyncState(),
   onSelectWatchFace: (WatchFaceStyle) -> Unit,
   onSelectDrawerStyle: (AppDrawerStyle) -> Unit,
   onSetUseWatchStyleIcons: (Boolean) -> Unit,
   onOpenWallpaperCompanion: () -> Unit,
+  onOpenPermissionsSetup: () -> Unit = {},
+  onSetPhoneBridgeMode: (Boolean) -> Unit = {},
   onTogglePowerSaver: () -> Unit,
   onSetPinLockEnabled: (Boolean) -> Unit,
   onSetPinCode: (String) -> Unit,
@@ -384,6 +390,94 @@ fun SettingsScreen(
               )
             }
           }
+        }
+      }
+
+      // Permissions & Bluetooth Phone Notification Sync card
+      Column(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(m.dp(14f)))
+            .background(WatchSurface)
+            .padding(m.dp(8f)),
+        verticalArrangement = Arrangement.spacedBy(m.dp(6f)),
+      ) {
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .minimumInteractiveComponentSize()
+              .clip(RoundedCornerShape(m.dp(10f)))
+              .background(WatchCyan.copy(alpha = 0.14f))
+              .clickable(onClick = onOpenPermissionsSetup)
+              .padding(horizontal = m.dp(8f), vertical = m.dp(6f))
+              .testTag("settings_open_permissions_btn"),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Security,
+            contentDescription = null,
+            tint = WatchCyan,
+            modifier = Modifier.size(m.dp(15f)),
+          )
+          Spacer(modifier = Modifier.width(m.dp(6f)))
+          Column {
+            Text(
+              text = "Izin Jam & Notifikasi",
+              style = MaterialTheme.typography.labelMedium.copy(fontSize = m.sp(10f)),
+              color = WatchCyan,
+            )
+            Text(
+              text = bluetoothNotifSync.statusLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(8.2f)),
+              color = WatchTextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(
+              imageVector = Icons.Filled.Bluetooth,
+              contentDescription = null,
+              tint = WatchCyan,
+              modifier = Modifier.size(m.dp(15f)),
+            )
+            Spacer(modifier = Modifier.width(m.dp(6f)))
+            Column {
+              Text(
+                text = "Mode Bridge HP Android",
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = m.sp(10f)),
+                color = WatchTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "Aktifkan jika app ini dipasang di HP",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(8.2f)),
+                color = WatchTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          Switch(
+            checked = preferences.phoneBridgeModeEnabled,
+            onCheckedChange = onSetPhoneBridgeMode,
+            colors =
+              SwitchDefaults.colors(
+                checkedThumbColor = WatchBlack,
+                checkedTrackColor = WatchCyan,
+              ),
+            modifier = Modifier.testTag("settings_phone_bridge_switch"),
+          )
         }
       }
 

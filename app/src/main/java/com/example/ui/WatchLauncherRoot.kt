@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
@@ -27,9 +29,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +43,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.example.model.WatchDestination
 import com.example.ui.components.ChargingPopupOverlay
+import com.example.ui.components.NotificationPopupOverlay
+import com.example.ui.components.PermissionsSetupOverlay
+import com.example.ui.components.buildRequiredRuntimePermissions
 import com.example.ui.screens.AppLauncherScreen
 import com.example.ui.screens.ControlCenterScreen
 import com.example.ui.screens.FlashlightScreen
@@ -96,6 +104,28 @@ private fun WatchScreenHost(
 ) {
   var dragX by remember { mutableFloatStateOf(0f) }
   var dragY by remember { mutableFloatStateOf(0f) }
+  var hasLaunchedInitialPermissions by rememberSaveable { mutableStateOf(false) }
+
+  val runtimePermissionsLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+      viewModel.refreshSystemControlState()
+      viewModel.refreshPermissionsAndSensors()
+      viewModel.refreshMusicSync()
+      viewModel.refreshBluetoothNotifSync()
+    }
+
+  LaunchedEffect(state.preferences.onboardingPermissionsDismissed) {
+    if (!hasLaunchedInitialPermissions &&
+      !state.preferences.onboardingPermissionsDismissed &&
+      !state.permissionStatus.allRuntimeGranted
+    ) {
+      hasLaunchedInitialPermissions = true
+      val perms = buildRequiredRuntimePermissions()
+      if (perms.isNotEmpty()) {
+        runtimePermissionsLauncher.launch(perms)
+      }
+    }
+  }
 
   val homeSwipeModifier =
     if (state.destination == WatchDestination.HOME && !state.isFacePickerOpen) {
@@ -203,6 +233,7 @@ private fun WatchScreenHost(
             nowMillis = state.nowMillis,
             notifications = state.notifications,
             notificationAccessEnabled = state.notificationAccessEnabled,
+            bluetoothNotifSync = state.bluetoothNotifSync,
             onDismissNotification = viewModel::dismissNotification,
             onClearAll = viewModel::clearAllNotifications,
             onSendTestNotification = viewModel::sendTestNotification,
@@ -224,6 +255,7 @@ private fun WatchScreenHost(
             onNavigate = viewModel::navigateTo,
             onRefreshSystemState = viewModel::refreshSystemControlState,
             onRefreshMusicSync = viewModel::refreshMusicSync,
+            onConnectBluetoothRemote = viewModel::connectBluetoothRemote,
             onMusicPlayPause = viewModel::onMusicPlayPause,
             onMusicNext = viewModel::onMusicNext,
             onMusicPrevious = viewModel::onMusicPrevious,
@@ -248,10 +280,13 @@ private fun WatchScreenHost(
           SettingsScreen(
             nowMillis = state.nowMillis,
             preferences = state.preferences,
+            bluetoothNotifSync = state.bluetoothNotifSync,
             onSelectWatchFace = viewModel::selectWatchFace,
             onSelectDrawerStyle = viewModel::setAppDrawerStyle,
             onSetUseWatchStyleIcons = viewModel::setUseWatchStyleIcons,
             onOpenWallpaperCompanion = viewModel::openWallpaperCompanion,
+            onOpenPermissionsSetup = viewModel::openPermissionsSheet,
+            onSetPhoneBridgeMode = viewModel::setPhoneBridgeMode,
             onTogglePowerSaver = viewModel::togglePowerSaver,
             onSetPinLockEnabled = viewModel::setPinLockEnabled,
             onSetPinCode = viewModel::updatePinCode,
@@ -301,6 +336,28 @@ private fun WatchScreenHost(
       powerSaverMode = state.preferences.powerSaverEnabled,
       onTogglePin = viewModel::toggleChargingPopupPinned,
       onDismiss = viewModel::dismissChargingPopup,
+    )
+
+    // Apple Watch-style Smooth Slide-Up Notification Pop-up Overlay
+    NotificationPopupOverlay(
+      notification = state.activePopupNotification,
+      powerSaverMode = state.preferences.powerSaverEnabled,
+      onOpenNotification = viewModel::openNotificationFromPopup,
+      onDismiss = viewModel::dismissNotificationPopup,
+    )
+
+    // First-launch & Settings Permissions Setup Overlay
+    PermissionsSetupOverlay(
+      visible = state.showPermissionsSheet,
+      status = state.permissionStatus,
+      powerSaverMode = state.preferences.powerSaverEnabled,
+      onRequestRuntimePermissions = {
+        val perms = buildRequiredRuntimePermissions()
+        if (perms.isNotEmpty()) {
+          runtimePermissionsLauncher.launch(perms)
+        }
+      },
+      onDismiss = { viewModel.dismissPermissionsSheet(rememberDismissed = true) },
     )
 
     // Floating status toast pill inside the watch frame

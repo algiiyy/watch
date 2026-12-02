@@ -50,6 +50,8 @@ data class WatchNotification(
   val isClearable: Boolean,
   val contentIntent: PendingIntent? = null,
   val appIcon: Drawable? = null,
+  val avatarBitmap: Bitmap? = null,
+  val isFromBluetooth: Boolean = false,
 )
 
 data class HealthSnapshot(
@@ -92,12 +94,46 @@ data class MusicSyncState(
   val hasBluetoothPermission: Boolean = true,
   val hasNotificationAccess: Boolean = false,
   val connectedDeviceName: String = "",
+  val hasPairedDevices: Boolean = false,
+  val isHidSupported: Boolean = false,
+  val isHidConnected: Boolean = false,
   val isAmsConnected: Boolean = false,
   val hasActiveSession: Boolean = false,
+  val syncModeLabel: String = "",
   val trackTitle: String = "",
   val artistName: String = "",
   val sourceAppName: String = "",
   val isPlaying: Boolean = false,
   val albumArt: Bitmap? = null,
   val volumePercent: Int = 60,
+)
+
+data class WatchPermissionStatus(
+  val postNotificationsGranted: Boolean = false,
+  val bluetoothGranted: Boolean = false,
+  val bodySensorsGranted: Boolean = false,
+  val activityRecognitionGranted: Boolean = false,
+  val notificationAccessEnabled: Boolean = false,
+  val dndPolicyAccessEnabled: Boolean = false,
+) {
+  val allRuntimeGranted: Boolean
+    get() =
+      postNotificationsGranted &&
+        bluetoothGranted &&
+        bodySensorsGranted &&
+        activityRecognitionGranted
+
+  val allEssentialGranted: Boolean
+    get() = allRuntimeGranted && notificationAccessEnabled
+}
+
+data class BluetoothNotifSyncState(
+  val isBluetoothEnabled: Boolean = false,
+  val hasBluetoothPermission: Boolean = false,
+  val isListeningRfcomm: Boolean = false,
+  val isGattServerRunning: Boolean = false,
+  val isAncsConnected: Boolean = false,
+  val connectedPhoneName: String = "",
+  val syncedCount: Int = 0,
+  val statusLabel: String = "Siap menerima via Bluetooth",
 )

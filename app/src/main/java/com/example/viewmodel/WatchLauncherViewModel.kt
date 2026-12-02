@@ -20,12 +20,17 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import com.example.data.BluetoothNotificationSyncManager
 import com.example.data.HealthSensorManager
 import com.example.data.InstalledAppsRepository
 import com.example.data.MusicSyncManager
 import com.example.data.WatchPreferences
 import com.example.data.WatchPreferencesRepository
 import com.example.model.AppDrawerStyle
+import com.example.model.BluetoothNotifSyncState
 import com.example.model.HealthSnapshot
 import com.example.model.MusicSyncState
 import com.example.model.SystemControlState
@@ -33,6 +38,7 @@ import com.example.model.WatchAppItem
 import com.example.model.WatchDestination
 import com.example.model.WatchFaceStyle
 import com.example.model.WatchNotification
+import com.example.model.WatchPermissionStatus
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -46,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -71,6 +78,10 @@ data class WatchUiState(
   val appSearchQuery: String = "",
   val notifications: List<WatchNotification> = emptyList(),
   val notificationAccessEnabled: Boolean = false,
+  val permissionStatus: WatchPermissionStatus = WatchPermissionStatus(),
+  val showPermissionsSheet: Boolean = false,
+  val activePopupNotification: WatchNotification? = null,
+  val bluetoothNotifSync: BluetoothNotifSyncState = BluetoothNotifSyncState(),
   val health: HealthSnapshot = HealthSnapshot(),
   val systemControl: SystemControlState = SystemControlState(),
   val musicSync: MusicSyncState = MusicSyncState(),
@@ -88,6 +99,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
   private val appsRepo = InstalledAppsRepository(appContext)
   private val sensorManager = HealthSensorManager(appContext)
   private val musicSyncManager = MusicSyncManager(appContext)
+  private val bluetoothNotifSyncManager = BluetoothNotificationSyncManager(appContext)
 
   private val _uiState = MutableStateFlow(WatchUiState())
   val uiState: StateFlow<WatchUiState> = _uiState.asStateFlow()
@@ -96,6 +108,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
   private var timerJob: Job? = null
   private var stopwatchJob: Job? = null
   private var chargingPopupJob: Job? = null
+  private var notificationPopupJob: Job? = null
 
   private val companionServer =
     WatchCompanionServer(
@@ -236,10 +249,51 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     val systemPowerSave = pm.isPowerSaveMode
 
     val notifAccess = WatchNotificationListenerService.isNotificationAccessEnabled(appContext)
+    val dndPolicyAccess = nm.isNotificationPolicyAccessGranted
+
+    val postNotifGranted =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      } else {
+        true
+      }
+    val bluetoothGranted =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_CONNECT) ==
+          PackageManager.PERMISSION_GRANTED &&
+          ContextCompat.checkSelfPermission(appContext, Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED
+      } else {
+        true
+      }
+    val bodySensorsGranted =
+      ContextCompat.checkSelfPermission(appContext, Manifest.permission.BODY_SENSORS) ==
+        PackageManager.PERMISSION_GRANTED
+    val activityGranted =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACTIVITY_RECOGNITION) ==
+          PackageManager.PERMISSION_GRANTED
+      } else {
+        true
+      }
+
+    val permStatus =
+      WatchPermissionStatus(
+        postNotificationsGranted = postNotifGranted,
+        bluetoothGranted = bluetoothGranted,
+        bodySensorsGranted = bodySensorsGranted,
+        activityRecognitionGranted = activityGranted,
+        notificationAccessEnabled = notifAccess,
+        dndPolicyAccessEnabled = dndPolicyAccess,
+      )
+
+    bluetoothNotifSyncManager.refreshAndEnsureServers()
 
     _uiState.update { state ->
       state.copy(
         notificationAccessEnabled = notifAccess,
+        permissionStatus = permStatus,
         systemControl =
           state.systemControl.copy(
             isWifiConnected = wifiConnected,
@@ -296,6 +350,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
               ),
           )
         }
+        bluetoothNotifSyncManager.setPhoneBridgeMode(prefs.phoneBridgeModeEnabled)
         if (wasPowerSaver != prefs.powerSaverEnabled && sensorManager.hasStepPermission()) {
           sensorManager.restartStepTracking(prefs.powerSaverEnabled)
         }
@@ -305,8 +360,35 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
 
   private fun observeNotifications() {
     viewModelScope.launch {
-      WatchNotificationListenerService.notifications.collect { list ->
-        _uiState.update { it.copy(notifications = list) }
+      combine(
+          WatchNotificationListenerService.notifications,
+          bluetoothNotifSyncManager.bluetoothNotifications,
+        ) { localList, btList ->
+          (btList + localList)
+            .distinctBy { it.key }
+            .sortedByDescending { it.timestampMillis }
+        }
+        .collect { merged ->
+          _uiState.update { it.copy(notifications = merged) }
+        }
+    }
+    viewModelScope.launch {
+      WatchNotificationListenerService.incomingNotifications.collect { notif ->
+        if (_uiState.value.preferences.phoneBridgeModeEnabled) {
+          bluetoothNotifSyncManager.forwardNotificationToPairedWatch(notif)
+        } else {
+          showNotificationPopup(notif)
+        }
+      }
+    }
+    viewModelScope.launch {
+      bluetoothNotifSyncManager.incomingPopup.collect { btNotif ->
+        showNotificationPopup(btNotif)
+      }
+    }
+    viewModelScope.launch {
+      bluetoothNotifSyncManager.syncState.collect { btSync ->
+        _uiState.update { it.copy(bluetoothNotifSync = btSync) }
       }
     }
   }
@@ -355,6 +437,11 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { it.copy(musicSync = syncState) }
       }
     }
+    viewModelScope.launch {
+      WatchNotificationListenerService.activeMediaToken.collect { token ->
+        musicSyncManager.onMediaTokenFromNotification(token)
+      }
+    }
   }
 
   private fun startClockTicker() {
@@ -395,6 +482,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
   fun unlockDirect() {
     hapticTick()
     navigateTo(WatchDestination.HOME)
+    maybePromptPermissionsOnUnlock()
   }
 
   fun onPinDigit(digit: Char) {
@@ -406,6 +494,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
       if (updated == current.preferences.pinCode) {
         _uiState.update { it.copy(enteredPin = "", pinError = false) }
         navigateTo(WatchDestination.HOME)
+        maybePromptPermissionsOnUnlock()
       } else {
         hapticError()
         _uiState.update { it.copy(enteredPin = updated, pinError = true) }
@@ -549,19 +638,28 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     musicSyncManager.refreshAll()
   }
 
+  fun connectBluetoothRemote() {
+    hapticTick()
+    val message = musicSyncManager.connectBluetoothRemote()
+    showBanner(message)
+  }
+
   fun onMusicPlayPause() {
     hapticTick()
-    musicSyncManager.togglePlayPause()
+    val result = musicSyncManager.togglePlayPause()
+    result.hintMessage?.let { showBanner(it) }
   }
 
   fun onMusicNext() {
     hapticTick()
-    musicSyncManager.skipNext()
+    val result = musicSyncManager.skipNext()
+    result.hintMessage?.let { showBanner(it) }
   }
 
   fun onMusicPrevious() {
     hapticTick()
-    musicSyncManager.skipPrevious()
+    val result = musicSyncManager.skipPrevious()
+    result.hintMessage?.let { showBanner(it) }
   }
 
   fun onMusicVolumeUp() {
@@ -622,17 +720,88 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
 
   fun dismissNotification(key: String) {
     hapticTick()
-    WatchNotificationListenerService.dismissNotification(key)
+    if (key.startsWith("bt_")) {
+      bluetoothNotifSyncManager.dismissBluetoothNotification(key)
+    } else {
+      WatchNotificationListenerService.dismissNotification(key)
+    }
   }
 
   fun clearAllNotifications() {
     hapticTick()
+    bluetoothNotifSyncManager.clearAllBluetoothNotifications()
     WatchNotificationListenerService.clearAllClearable()
   }
 
   fun sendTestNotification(): Boolean {
     hapticTick()
     return WatchNotificationListenerService.postWatchTestNotification(appContext)
+  }
+
+  fun maybePromptPermissionsOnUnlock() {
+    val state = _uiState.value
+    if (!state.preferences.onboardingPermissionsDismissed && !state.permissionStatus.allEssentialGranted) {
+      _uiState.update { it.copy(showPermissionsSheet = true) }
+    }
+  }
+
+  fun openPermissionsSheet() {
+    hapticTick()
+    refreshSystemControlState()
+    _uiState.update { it.copy(showPermissionsSheet = true) }
+  }
+
+  fun dismissPermissionsSheet(rememberDismissed: Boolean = true) {
+    hapticTick()
+    _uiState.update { it.copy(showPermissionsSheet = false) }
+    if (rememberDismissed) {
+      viewModelScope.launch { prefsRepo.setOnboardingPermissionsDismissed(true) }
+    }
+  }
+
+  fun setPhoneBridgeMode(enabled: Boolean) {
+    hapticTick()
+    viewModelScope.launch { prefsRepo.setPhoneBridgeModeEnabled(enabled) }
+    bluetoothNotifSyncManager.setPhoneBridgeMode(enabled)
+    showBanner(
+      if (enabled) "Mode Bridge HP aktif: notif HP dikirim ke jam"
+      else "Mode Jam aktif: siap terima notif dari HP"
+    )
+  }
+
+  fun refreshBluetoothNotifSync() {
+    bluetoothNotifSyncManager.refreshAndEnsureServers()
+  }
+
+  fun showNotificationPopup(notification: WatchNotification) {
+    if (_uiState.value.systemControl.isDndEnabled) return
+    vibratePattern(longArrayOf(0L, 18L, 45L, 24L))
+    _uiState.update { it.copy(activePopupNotification = notification) }
+    notificationPopupJob?.cancel()
+    notificationPopupJob =
+      viewModelScope.launch {
+        delay(5_500L)
+        _uiState.update { state ->
+          if (state.activePopupNotification?.key == notification.key) {
+            state.copy(activePopupNotification = null)
+          } else {
+            state
+          }
+        }
+      }
+  }
+
+  fun dismissNotificationPopup() {
+    notificationPopupJob?.cancel()
+    _uiState.update { it.copy(activePopupNotification = null) }
+  }
+
+  fun openNotificationFromPopup(notification: WatchNotification) {
+    dismissNotificationPopup()
+    val openedIntent = runCatching { notification.contentIntent?.send(); true }.getOrDefault(false)
+    if (!openedIntent) {
+      navigateTo(WatchDestination.NOTIFICATIONS)
+    }
   }
 
   fun startHeartRateMeasurement() {
@@ -880,6 +1049,7 @@ class WatchLauncherViewModel(application: Application) : AndroidViewModel(applic
     runCatching { appContext.unregisterReceiver(systemReceiver) }
     companionServer.stop()
     musicSyncManager.release()
+    bluetoothNotifSyncManager.release()
     sensorManager.stopStepTracking()
     sensorManager.stopHeartRateMeasurement()
   }

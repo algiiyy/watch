@@ -8,6 +8,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.media.session.MediaSession
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -17,8 +22,12 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.model.WatchNotification
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 class WatchNotificationListenerService : NotificationListenerService() {
@@ -26,7 +35,7 @@ class WatchNotificationListenerService : NotificationListenerService() {
   override fun onListenerConnected() {
     super.onListenerConnected()
     instance = this
-    refreshActiveNotifications()
+    refreshActiveNotifications(emitPopups = false)
   }
 
   override fun onListenerDisconnected() {
@@ -38,17 +47,31 @@ class WatchNotificationListenerService : NotificationListenerService() {
 
   override fun onNotificationPosted(sbn: StatusBarNotification?) {
     super.onNotificationPosted(sbn)
-    refreshActiveNotifications()
+    refreshActiveNotifications(emitPopups = false)
+    if (sbn != null) {
+      val flags = sbn.notification.flags
+      val isSummary = (flags and Notification.FLAG_GROUP_SUMMARY) != 0
+      val isOngoing = (flags and Notification.FLAG_ONGOING_EVENT) != 0
+      if (!isSummary && !isOngoing) {
+        val mapped = mapStatusBarNotification(sbn)
+        val signature = "${sbn.postTime}|${mapped.title}|${mapped.text}"
+        val prevSig = seenNotificationSignatures[sbn.key]
+        if (prevSig != signature) {
+          seenNotificationSignatures[sbn.key] = signature
+          _incomingNotifications.tryEmit(mapped)
+        }
+      }
+    }
   }
 
   override fun onNotificationRemoved(sbn: StatusBarNotification?) {
     super.onNotificationRemoved(sbn)
-    refreshActiveNotifications()
+    sbn?.key?.let { seenNotificationSignatures.remove(it) }
+    refreshActiveNotifications(emitPopups = false)
   }
 
-  private fun refreshActiveNotifications() {
+  private fun refreshActiveNotifications(emitPopups: Boolean) {
     val active = runCatching { activeNotifications }.getOrNull() ?: return
-    val pm = applicationContext.packageManager
     val mapped =
       active
         .asSequence()
@@ -57,41 +80,101 @@ class WatchNotificationListenerService : NotificationListenerService() {
           (flags and Notification.FLAG_GROUP_SUMMARY) == 0
         }
         .map { sbn ->
-          val extras = sbn.notification.extras
-          val title =
-            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-          val text =
-            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
-              ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-          val appInfo =
-            runCatching { pm.getApplicationInfo(sbn.packageName, 0) }.getOrNull()
-          val appName =
-            appInfo?.let { pm.getApplicationLabel(it).toString() } ?: sbn.packageName
-          val icon = runCatching { pm.getApplicationIcon(sbn.packageName) }.getOrNull()
-          WatchNotification(
-            key = sbn.key,
-            packageName = sbn.packageName,
-            appName = appName,
-            title = title.ifBlank { appName },
-            text = text.ifBlank { "Ketuk untuk membuka" },
-            timestampMillis = sbn.postTime,
-            isClearable = sbn.isClearable,
-            contentIntent = sbn.notification.contentIntent,
-            appIcon = icon,
-          )
+          val item = mapStatusBarNotification(sbn)
+          if (!emitPopups) {
+            seenNotificationSignatures.putIfAbsent(sbn.key, "${sbn.postTime}|${item.title}|${item.text}")
+          }
+          item
         }
         .sortedByDescending { it.timestampMillis }
         .toList()
 
     _notifications.value = mapped
+
+    val mediaToken =
+      active.firstNotNullOfOrNull { sbn ->
+        val extras = sbn.notification.extras ?: return@firstNotNullOfOrNull null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
+        } else {
+          @Suppress("DEPRECATION")
+          extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)
+        }
+      }
+    _activeMediaToken.value = mediaToken
+  }
+
+  private fun mapStatusBarNotification(sbn: StatusBarNotification): WatchNotification {
+    val pm = applicationContext.packageManager
+    val extras = sbn.notification.extras
+    val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+    val text =
+      extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+        ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+    val appInfo = runCatching { pm.getApplicationInfo(sbn.packageName, 0) }.getOrNull()
+    val appName = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: sbn.packageName
+    val icon = runCatching { pm.getApplicationIcon(sbn.packageName) }.getOrNull()
+    val avatar = extractAvatarBitmap(sbn.notification)
+
+    return WatchNotification(
+      key = sbn.key,
+      packageName = sbn.packageName,
+      appName = appName,
+      title = title.ifBlank { appName },
+      text = text.ifBlank { "Ketuk untuk membuka" },
+      timestampMillis = sbn.postTime,
+      isClearable = sbn.isClearable,
+      contentIntent = sbn.notification.contentIntent,
+      appIcon = icon,
+      avatarBitmap = avatar,
+      isFromBluetooth = false,
+    )
+  }
+
+  private fun extractAvatarBitmap(notification: Notification): Bitmap? {
+    val largeIconBitmap =
+      runCatching {
+          val icon = notification.getLargeIcon()
+          if (icon != null) {
+            drawableToBitmap(icon.loadDrawable(applicationContext))
+          } else {
+            @Suppress("DEPRECATION")
+            notification.extras?.getParcelable<Bitmap>(Notification.EXTRA_LARGE_ICON)
+          }
+        }
+        .getOrNull()
+    return largeIconBitmap?.let { bmp ->
+      runCatching { Bitmap.createScaledBitmap(bmp, 96, 96, true) }.getOrNull()
+    }
+  }
+
+  private fun drawableToBitmap(drawable: Drawable?): Bitmap? {
+    if (drawable == null) return null
+    if (drawable is BitmapDrawable && drawable.bitmap != null) {
+      return drawable.bitmap
+    }
+    val w = drawable.intrinsicWidth.coerceIn(48, 128)
+    val h = drawable.intrinsicHeight.coerceIn(48, 128)
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    drawable.setBounds(0, 0, canvas.width, canvas.height)
+    drawable.draw(canvas)
+    return bmp
   }
 
   companion object {
     private const val CHANNEL_ID = "kronos_watch_alerts"
     private var instance: WatchNotificationListenerService? = null
+    private val seenNotificationSignatures = ConcurrentHashMap<String, String>()
 
     private val _notifications = MutableStateFlow<List<WatchNotification>>(emptyList())
     val notifications: StateFlow<List<WatchNotification>> = _notifications.asStateFlow()
+
+    private val _incomingNotifications = MutableSharedFlow<WatchNotification>(extraBufferCapacity = 24)
+    val incomingNotifications: SharedFlow<WatchNotification> = _incomingNotifications.asSharedFlow()
+
+    private val _activeMediaToken = MutableStateFlow<MediaSession.Token?>(null)
+    val activeMediaToken: StateFlow<MediaSession.Token?> = _activeMediaToken.asStateFlow()
 
     fun isNotificationAccessEnabled(context: Context): Boolean {
       return NotificationManagerCompat.getEnabledListenerPackages(context)
@@ -148,8 +231,8 @@ class WatchNotificationListenerService : NotificationListenerService() {
       val notif =
         NotificationCompat.Builder(context, CHANNEL_ID)
           .setSmallIcon(R.mipmap.ic_launcher)
-          .setContentTitle("Kronos Watch")
-          .setContentText("Notifikasi responsif aktif dan siap digunakan.")
+          .setContentTitle("WhatsApp • Fransis")
+          .setContentText("Pesan baru masuk dan siap tampil di jam.")
           .setPriority(NotificationCompat.PRIORITY_DEFAULT)
           .setAutoCancel(true)
           .setContentIntent(pendingIntent)

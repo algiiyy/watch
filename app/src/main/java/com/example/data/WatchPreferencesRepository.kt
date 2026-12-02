@@ -35,6 +35,8 @@ data class WatchPreferences(
   val useWatchStyleIcons: Boolean = true,
   val customWallpaperPath: String = "",
   val wallpaperUpdatedAt: Long = 0L,
+  val onboardingPermissionsDismissed: Boolean = false,
+  val phoneBridgeModeEnabled: Boolean = false,
 )
 
 class WatchPreferencesRepository(private val context: Context) {
@@ -54,6 +56,8 @@ class WatchPreferencesRepository(private val context: Context) {
     val USE_WATCH_STYLE_ICONS = booleanPreferencesKey("use_watch_style_icons")
     val CUSTOM_WALLPAPER_PATH = stringPreferencesKey("custom_wallpaper_path")
     val WALLPAPER_UPDATED_AT = stringPreferencesKey("wallpaper_updated_at")
+    val ONBOARDING_PERMISSIONS_DISMISSED = booleanPreferencesKey("onboarding_permissions_dismissed")
+    val PHONE_BRIDGE_MODE = booleanPreferencesKey("phone_bridge_mode")
   }
 
   val preferencesFlow: Flow<WatchPreferences> =
@@ -83,6 +87,8 @@ class WatchPreferencesRepository(private val context: Context) {
         useWatchStyleIcons = prefs[Keys.USE_WATCH_STYLE_ICONS] ?: true,
         customWallpaperPath = prefs[Keys.CUSTOM_WALLPAPER_PATH] ?: "",
         wallpaperUpdatedAt = prefs[Keys.WALLPAPER_UPDATED_AT]?.toLongOrNull() ?: 0L,
+        onboardingPermissionsDismissed = prefs[Keys.ONBOARDING_PERMISSIONS_DISMISSED] ?: false,
+        phoneBridgeModeEnabled = prefs[Keys.PHONE_BRIDGE_MODE] ?: false,
       )
     }
 
@@ -126,6 +132,14 @@ class WatchPreferencesRepository(private val context: Context) {
       it[Keys.WALLPAPER_UPDATED_AT] = timestamp.toString()
       it[Keys.WATCH_FACE] = WatchFaceStyle.CUSTOM_WALLPAPER.name
     }
+  }
+
+  suspend fun setOnboardingPermissionsDismissed(dismissed: Boolean) {
+    context.watchDataStore.edit { it[Keys.ONBOARDING_PERMISSIONS_DISMISSED] = dismissed }
+  }
+
+  suspend fun setPhoneBridgeModeEnabled(enabled: Boolean) {
+    context.watchDataStore.edit { it[Keys.PHONE_BRIDGE_MODE] = enabled }
   }
 
   suspend fun saveLastHeartRate(bpm: Int, timestamp: Long) {

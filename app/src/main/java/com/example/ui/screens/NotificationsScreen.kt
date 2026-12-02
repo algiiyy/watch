@@ -52,11 +52,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Bluetooth
+import com.example.model.BluetoothNotifSyncState
 import com.example.model.WatchNotification
 import com.example.ui.components.DrawableAppIcon
 import com.example.ui.components.WatchHeaderBar
 import com.example.ui.components.formatRelativeTime
 import com.example.ui.theme.LocalWatchMetrics
+import com.example.ui.theme.WatchBatteryGreen
 import com.example.ui.theme.WatchBlack
 import com.example.ui.theme.WatchCyan
 import com.example.ui.theme.WatchSurface
@@ -71,6 +74,7 @@ fun NotificationsScreen(
   nowMillis: Long,
   notifications: List<WatchNotification>,
   notificationAccessEnabled: Boolean,
+  bluetoothNotifSync: BluetoothNotifSyncState = BluetoothNotifSyncState(),
   onDismissNotification: (String) -> Unit,
   onClearAll: () -> Unit,
   onSendTestNotification: () -> Boolean,
@@ -103,6 +107,50 @@ fun NotificationsScreen(
       contentPadding = PaddingValues(horizontal = m.dp(8f), vertical = m.dp(4f)),
       verticalArrangement = Arrangement.spacedBy(m.dp(6f)),
     ) {
+      item(key = "bt_sync_status_pill") {
+        val btActive = bluetoothNotifSync.isListeningRfcomm || bluetoothNotifSync.isAncsConnected
+        Row(
+          modifier =
+            Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(50))
+              .background(WatchSurface)
+              .border(
+                0.8.dp,
+                if (btActive) WatchBatteryGreen.copy(alpha = 0.4f) else Color(0x22FFFFFF),
+                RoundedCornerShape(50),
+              )
+              .padding(horizontal = m.dp(9f), vertical = m.dp(5f))
+              .testTag("notifications_bt_sync_status"),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(
+              imageVector = Icons.Filled.Bluetooth,
+              contentDescription = null,
+              tint = if (btActive) WatchBatteryGreen else WatchCyan,
+              modifier = Modifier.size(m.dp(13f)),
+            )
+            Spacer(modifier = Modifier.width(m.dp(5f)))
+            Text(
+              text = bluetoothNotifSync.statusLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(9f)),
+              color = WatchTextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          if (bluetoothNotifSync.syncedCount > 0) {
+            Text(
+              text = "${bluetoothNotifSync.syncedCount}",
+              style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(9f)),
+              color = WatchBatteryGreen,
+            )
+          }
+        }
+      }
+
       if (!notificationAccessEnabled) {
         item(key = "notif_permission_card") {
           Column(
@@ -328,7 +376,9 @@ private fun NotificationWatchCard(
         )
         Spacer(modifier = Modifier.width(m.dp(5f)))
         Text(
-          text = notification.appName,
+          text =
+            if (notification.isFromBluetooth) "${notification.appName} • BT"
+            else notification.appName,
           style = MaterialTheme.typography.labelSmall.copy(fontSize = m.sp(9.5f)),
           color = MaterialTheme.colorScheme.primary,
           maxLines = 1,
